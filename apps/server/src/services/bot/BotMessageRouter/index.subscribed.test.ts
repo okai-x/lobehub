@@ -98,13 +98,18 @@ describe('BotMessageRouter', () => {
           },
         }),
       ]);
-      mockHandleMention.mockImplementationOnce(async (thread) => thread.subscribe());
       const webhook = new BotMessageRouter().getWebhookHandler('lark', recipient);
       let serial = 0;
       const deliver = async (
         verificationToken: string | undefined,
         mentions: boolean,
         openId: string,
+        body = {
+          content: JSON.stringify({
+            text: mentions ? '@_user_1 review' : '@' + recipient + ' review',
+          }),
+          message_type: 'text',
+        },
       ) => {
         const pending: Promise<unknown>[] = [];
         const request = new Request('https://example.com/webhook', {
@@ -114,15 +119,12 @@ describe('BotMessageRouter', () => {
               message: {
                 chat_id: 'oc_team',
                 chat_type: 'group',
-                content: JSON.stringify({
-                  text: mentions ? '@_user_1 review' : '@' + recipient + ' review',
-                }),
                 create_time: '1700000000000',
                 mentions: mentions
                   ? [{ id: { open_id: recipient }, key: '@_user_1', name: recipient }]
                   : [],
                 message_id: 'om_' + ++serial,
-                message_type: 'text',
+                ...body,
               },
               sender: { sender_id: { open_id: openId }, sender_type: senderType },
             },
@@ -154,7 +156,35 @@ describe('BotMessageRouter', () => {
         await vi.waitFor(() => expect(getBotInfo).toHaveBeenCalledTimes(4));
         identity.resolve({ app_name: recipient, open_id: recipient });
         expect(await concurrent).toEqual([200, 200]);
-        expect(await deliver(token, true, sender)).toBe(200);
+        const at = { tag: 'at', user_id: recipient, user_name: recipient };
+        const post = (...elements: object[]) => ({
+          content: JSON.stringify({ content: [elements] }),
+          message_type: 'post',
+        });
+        const plainCommand = {
+          content: JSON.stringify({ text: '@_user_1 /stop' }),
+          message_type: 'text',
+        };
+        const commands = [
+          plainCommand,
+          post(at, { tag: 'text', text: ' /stop' }),
+          post({ ...at, user_id: '@_user_1' }, { tag: 'text', text: ' /stop' }),
+          post(
+            at,
+            { tag: 'at', user_id: 'kai', user_name: 'Kai' },
+            { tag: 'text', text: ' /stop' },
+          ),
+        ];
+        for (const body of commands) expect(await deliver(token, true, sender, body)).toBe(200);
+        expect(mockHandleMention).toHaveBeenCalledTimes(1);
+        await mockHandleMention.mock.calls[0][0].subscribe();
+        for (const body of commands) expect(await deliver(token, true, sender, body)).toBe(200);
+        expect(mockHandleSubscribedMessage).not.toHaveBeenCalled();
+        const prose = post(at, { tag: 'text', text: ' Please document /stop for support.' });
+        expect(await deliver(token, true, sender, prose)).toBe(200);
+        expect(mockHandleSubscribedMessage.mock.calls[0][1].text).toBe(
+          '@' + recipient + ' Please document /stop for support.',
+        );
         expect(getBotInfo).toHaveBeenCalledTimes(4);
         for (const handler of [mockHandleMention, mockHandleSubscribedMessage]) {
           expect(handler).toHaveBeenCalledTimes(1);

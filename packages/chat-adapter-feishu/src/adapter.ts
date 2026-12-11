@@ -464,6 +464,7 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     const flattened = hasStandaloneMedia
       ? undefined
       : flattenLarkMessageContent(messageType, message.content);
+    if (botSender && flattened?.isPostCommand) return Response.json({ ok: true });
     const hasMedia = hasStandaloneMedia || Boolean(flattened?.imageKeys.length);
     const messageText = flattened?.text ?? '';
 
