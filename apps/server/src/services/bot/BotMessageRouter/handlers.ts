@@ -91,6 +91,7 @@ export function registerHandlers(
   getRedisClient: () => any,
 ): { deferMentionThread: () => Promise<boolean> } {
   const { agentId, applicationId, platform, userId, workspaceId } = info;
+  const isLarkPlatform = platform === 'lark' || platform === 'feishu';
   const bridge = new AgentBridgeService(serverDB, userId, workspaceId);
   const charLimit = (info.settings?.charLimit as number) || undefined;
   const replyEmojis = extractReplyEmojis(info.settings);
@@ -285,7 +286,7 @@ export function registerHandlers(
     caller: BotWakeEntryPoint,
     gateThread: Parameters<typeof passGatesOrNotify>[0] = thread,
   ): Promise<'access-gate-rejected' | 'command' | undefined> => {
-    if (message.author.isBot === true) {
+    if (isLarkPlatform && message.author.isBot === true) {
       if (
         message.text.trimStart().startsWith('/') ||
         !(await admitsGroupBotMention(thread, message))
@@ -644,8 +645,8 @@ export function registerHandlers(
       message,
     ]);
     remember('onSubscribedMessage', [...(context?.skipped ?? []), message], thread);
-    // Peer bots cannot wake a subscribed thread through chatter, keywords, or a skipped mention.
-    if (message.author.isBot === true && message.isMention !== true) return;
+    // Only an explicit Lark/Feishu peer mention can continue a subscribed bot conversation.
+    if (message.author.isBot === true && (!isLarkPlatform || message.isMention !== true)) return;
     const replyLocale = detectReplyLocale(message);
 
     // Group / channel / thread policy: only respond when the bot is @-mentioned.

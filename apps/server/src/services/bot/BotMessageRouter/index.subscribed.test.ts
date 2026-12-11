@@ -1,3 +1,7 @@
+import { createHmac } from 'node:crypto';
+
+import { createDiscordAdapter } from '@chat-adapter/discord';
+import { createSlackAdapter } from '@chat-adapter/slack';
 import { LarkAdapter, LarkApiClient } from '@lobechat/chat-adapter-feishu';
 import type * as ChatSdk from 'chat';
 import { Chat } from 'chat';
@@ -52,11 +56,131 @@ vi.mock('../AgentBridgeService', async () =>
 );
 vi.mock('../platforms', async () => (await import('./testUtils')).platformsModule());
 
+async function useInMemoryChat() {
+  const sdk = await vi.importActual<typeof ChatSdk>('chat');
+  const state = createMemoryState();
+  vi.mocked(Chat).mockImplementationOnce(function (config) {
+    return new sdk.Chat({ ...config, state: state as unknown as typeof config.state });
+  });
+}
+
 describe('BotMessageRouter', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetBotMessageRouterMocks();
   });
+
+  it.each(['slack', 'discord'] as const)(
+    '%s handles a gated fresh native bot mention and ignores its subscribed follow-up',
+    async (platform) => {
+      const applicationId = platform === 'slack' ? 'A01APP' : '111111111111111111';
+      const botUserId = platform === 'slack' ? 'U01SELF' : applicationId;
+      const allowedSender = platform === 'slack' ? 'U01PEER' : '777777777777777777';
+      const signingSecret = 'test-signing-secret';
+      const botToken = 'test-bot-token';
+      const adapter =
+        platform === 'slack'
+          ? createSlackAdapter({ botToken, botUserId, signingSecret })
+          : createDiscordAdapter({ applicationId, botToken, publicKey: 'a'.repeat(64) });
+      const post = vi
+        .spyOn(adapter, 'postMessage')
+        .mockResolvedValue({ id: 'reply', raw: {}, threadId: 'thread' });
+      await useInMemoryChat();
+      mockCreateAdapter.mockReturnValueOnce({ [platform]: adapter });
+      mockFindEnabledByPlatform.mockResolvedValue([
+        makeProvider({
+          applicationId,
+          platform,
+          settings: { allowFrom: [allowedSender], groupPolicy: 'open' },
+        }),
+      ]);
+      mockHandleMention.mockImplementationOnce(async (thread) => thread.subscribe());
+      const webhook = new BotMessageRouter().getWebhookHandler(platform, applicationId);
+      let serial = 0;
+      const deliver = async (thread: string, sender: string, text: string) => {
+        const id = String(++serial);
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        const content = text + ' <@' + botUserId + '>';
+        const body = JSON.stringify(
+          platform === 'slack'
+            ? {
+                type: 'event_callback',
+                event_id: id,
+                team_id: 'T_TEAM',
+                event: {
+                  type: 'app_mention',
+                  bot_id: 'B_PEER',
+                  channel: 'C_TEAM',
+                  channel_type: 'channel',
+                  user: sender,
+                  username: 'workflow',
+                  ts: '1700000000.' + id.padStart(6, '0'),
+                  thread_ts: serial === 1 ? undefined : thread,
+                  text: content,
+                },
+              }
+            : {
+                type: 'GATEWAY_MESSAGE_CREATE',
+                timestamp: Date.now(),
+                data: {
+                  author: { bot: true, id: sender, username: 'workflow' },
+                  id,
+                  content,
+                  channel_id: thread,
+                  guild_id: '333333333333333333',
+                  thread: { id: thread, parent_id: '444444444444444444' },
+                  mentions: [{ id: applicationId }],
+                  attachments: [],
+                  timestamp: new Date().toISOString(),
+                },
+              },
+        );
+        const headers = new Headers({ 'Content-Type': 'application/json' });
+        if (platform === 'slack') {
+          headers.set('x-slack-request-timestamp', timestamp);
+          headers.set(
+            'x-slack-signature',
+            'v0=' +
+              createHmac('sha256', signingSecret)
+                .update('v0:' + timestamp + ':' + body)
+                .digest('hex'),
+          );
+        } else {
+          headers.set('x-discord-gateway-token', botToken);
+        }
+        const pending: Promise<unknown>[] = [];
+        const response = await webhook(
+          new Request('https://example.com/webhook', { method: 'POST', body, headers }),
+          { waitUntil: (work) => pending.push(work) },
+        );
+        await Promise.all(pending);
+        expect(response.status).toBe(200);
+      };
+
+      const groupThread = platform === 'slack' ? '1700000000.000001' : '444444444444444445';
+      await deliver(groupThread, allowedSender, 'Build finished');
+      expect(mockHandleMention).toHaveBeenCalledTimes(1);
+      expect(mockHandleMention.mock.calls[0][1]).toMatchObject({
+        author: { isBot: true, isMe: false, userId: allowedSender },
+        isMention: true,
+      });
+      await deliver(groupThread, allowedSender, 'Second update');
+      await deliver(groupThread, allowedSender, '/new');
+      expect(mockHandleMention).toHaveBeenCalledTimes(1);
+      expect(mockHandleSubscribedMessage).not.toHaveBeenCalled();
+      expect(post).not.toHaveBeenCalled();
+
+      const freshThread = platform === 'slack' ? '1699999999.000001' : '444444444444444446';
+      const deniedSender = platform === 'slack' ? 'U01OTHER' : '888888888888888888';
+      await deliver(freshThread, deniedSender, '/new');
+      expect(post.mock.calls[0]?.[1]).toEqual(expect.stringContaining('interact with this bot'));
+      await deliver(freshThread, allowedSender, '/new');
+      expect(post.mock.calls[1]?.[1]).toEqual(
+        expect.stringMatching(/new conversation|new topic|reset/i),
+      );
+      expect(mockHandleMention).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it.each([
     ['hr', 'pm', 'bot'],
@@ -66,11 +190,7 @@ describe('BotMessageRouter', () => {
     async (sender, recipient, senderType) => {
       const token = 'verify-token';
       const credentials = { appSecret: 'secret', verificationToken: token };
-      const sdk = await vi.importActual<typeof ChatSdk>('chat');
-      const state = createMemoryState();
-      vi.mocked(Chat).mockImplementationOnce(function (config) {
-        return new sdk.Chat({ ...config, state: state as unknown as typeof config.state });
-      });
+      await useInMemoryChat();
       const adapter = new LarkAdapter({ ...credentials, appId: recipient, platform: 'lark' });
       mockCreateAdapter.mockReturnValueOnce({ lark: adapter });
       const identity = Promise.withResolvers<{ app_name: string; open_id: string }>();

@@ -152,7 +152,8 @@ describe('BotMessageRouter', () => {
       { text: '/stop' },
       { text: '/unregistered' },
       { token: '' },
-      { platform: 'telegram' },
+      { author: 'unknown', platform: 'feishu' },
+      { platform: 'feishu', text: '/new' },
     ])('silently declines %j', async (options) => {
       const thread = await route(options);
       expect(mockHandleMention).not.toHaveBeenCalled();
