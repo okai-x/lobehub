@@ -10,6 +10,7 @@ import {
 import type { Chat as ChatBot, Message } from 'chat';
 import debug from 'debug';
 
+import { appEnv } from '@/envs/app';
 import type { AttachmentSource } from '@/server/services/aiAgent/ingestAttachment';
 import {
   BOT_RUNTIME_STATUSES,
@@ -562,7 +563,8 @@ class FeishuWSClientImpl implements PlatformClient {
       this.bot = bot;
       await bot.initialize();
 
-      const webhookUrl = `${(this.context.appUrl || '').trim()}/api/agent/webhooks/${this.config.platform}/${this.applicationId}`;
+      const baseUrl = (appEnv.INTERNAL_APP_URL ?? appEnv.APP_URL).trim().replace(/\/+$/, '');
+      const webhookUrl = `${baseUrl}/api/agent/webhooks/${this.config.platform}/${this.applicationId}`;
 
       this.gateway = new FeishuWSConnection({
         appId: this.config.applicationId,
