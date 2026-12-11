@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BotMessageRouter } from './index';
 import {
   makeProvider,
+  mockChatWebhooks,
   mockFindEnabledByPlatform,
   mockHandleMention,
   mockHandleSubscribedMessage,
@@ -79,6 +80,94 @@ describe('BotMessageRouter', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetBotMessageRouterMocks();
+  });
+
+  describe.each(['fresh', 'subscribed'])('Lark group handoff in a %s thread', (state) => {
+    const route = async ({
+      applicationId = 'pm',
+      peer = 'hr',
+      author = peer,
+      policy = 'allowlist',
+      group = 'kai',
+      platform = 'lark',
+      token = 'verified',
+      isBot = true,
+      isMe = false,
+      isDM = false,
+      isMention = true,
+      text = 'Review this',
+      configured = true,
+    } = {}) => {
+      mockChatWebhooks[platform] = mockChatWebhooks.telegram;
+      mockFindEnabledByPlatform.mockResolvedValue([
+        makeProvider({
+          applicationId,
+          credentials: { verificationToken: token },
+          platform,
+          settings: {
+            allowFrom: [{ id: 'kai-owner' }],
+            groupAllowFrom: [{ id: 'kai' }],
+            groupBotAllowFrom: configured ? [{ id: peer }] : [],
+            groupPolicy: policy,
+          },
+        }),
+      ]);
+      await new BotMessageRouter().getWebhookHandler(
+        platform,
+        applicationId,
+      )(new Request('https://example.com/webhook', { body: '{}', method: 'POST' }));
+      const handler = state === 'fresh' ? mockOnNewMention : mockOnSubscribedMessage;
+      const thread = { id: platform + ':' + group, isDM, post: vi.fn(), setState: vi.fn() };
+      await handler.mock.calls.at(-1)![0](thread, {
+        author: { isBot, isMe, userId: author, userName: author },
+        id: 'message',
+        isMention,
+        text,
+      });
+      return thread;
+    };
+
+    it.each([
+      { applicationId: 'pm', peer: 'hr' },
+      { applicationId: 'infra', peer: 'pm', platform: 'feishu' },
+    ])('admits $peer to $applicationId', async (options) => {
+      const thread = await route(options);
+      expect(
+        state === 'fresh' ? mockHandleMention : mockHandleSubscribedMessage,
+      ).toHaveBeenCalledTimes(1);
+      expect(thread.post).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { configured: false },
+      { author: 'unknown' },
+      { author: '' },
+      { isMe: true },
+      { isDM: true },
+      { group: 'elsewhere' },
+      { policy: 'open' },
+      { policy: 'disabled' },
+      { isMention: false, text: '@pm hello' },
+      { text: '/whoami' },
+      { text: '/stop' },
+      { text: '/unregistered' },
+      { token: '' },
+      { author: 'unknown', platform: 'feishu' },
+      { platform: 'feishu', text: '/new' },
+    ])('silently declines %j', async (options) => {
+      const thread = await route(options);
+      expect(mockHandleMention).not.toHaveBeenCalled();
+      expect(mockHandleSubscribedMessage).not.toHaveBeenCalled();
+      expect(thread.post).not.toHaveBeenCalled();
+      expect(thread.setState).not.toHaveBeenCalled();
+    });
+
+    it('keeps the configured human sender eligible without a verification token', async () => {
+      await route({ author: 'kai-owner', isBot: false, token: '' });
+      expect(
+        state === 'fresh' ? mockHandleMention : mockHandleSubscribedMessage,
+      ).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('global allowFrom (user-level identity gate)', () => {

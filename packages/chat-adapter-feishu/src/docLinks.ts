@@ -91,6 +91,8 @@ export function extractLarkDocLinks(text: string): LarkDocLink[] {
 export interface FlattenedLarkContent {
   /** Feishu message image keys found in post nodes, in rich-text order. */
   imageKeys: string[];
+  /** A rich post whose body starts with a slash after leading native mentions. */
+  isPostCommand?: true;
   /** Every http(s) link found in the content, document links included, deduplicated. */
   links: string[];
   /** Plain-text rendering of the content; empty when nothing textual exists. */
@@ -184,7 +186,12 @@ function renderPostElement(
   }
 }
 
-function renderPost(content: any, links: string[], seen: Set<string>, imageKeys: string[]): string {
+function renderPost(
+  content: any,
+  links: string[],
+  seen: Set<string>,
+  imageKeys: string[],
+): Pick<FlattenedLarkContent, 'text' | 'isPostCommand'> {
   // Receive events carry `{ title, content: [[...]] }`; outbound / some
   // history rows nest that under a locale key (`{ zh_cn: { title, content } }`).
   // Newer post bodies may provide `content_v2`; a non-empty v2 body wins.
@@ -198,7 +205,7 @@ function renderPost(content: any, links: string[], seen: Set<string>, imageKeys:
     const localized = Object.values(post).find((value: any) => hasPostBody(value));
     if (localized) post = localized;
   }
-  if (!post || typeof post !== 'object') return '';
+  if (!post || typeof post !== 'object') return { text: '' };
 
   const lines: string[] = [];
   if (typeof post.title === 'string' && post.title.trim()) lines.push(post.title.trim());
@@ -209,12 +216,18 @@ function renderPost(content: any, links: string[], seen: Set<string>, imageKeys:
       : Array.isArray(post.content)
         ? post.content
         : [];
+  let firstBodyText = '';
   for (const paragraph of paragraphs) {
     const elements = Array.isArray(paragraph) ? paragraph : [paragraph];
-    const line = elements.map((el) => renderPostElement(el, links, seen, imageKeys)).join('');
-    lines.push(line.trim());
+    const line = elements.map((el) => {
+      const text = renderPostElement(el, links, seen, imageKeys);
+      if (!firstBodyText && el?.tag !== 'at') firstBodyText = text.trimStart();
+      return text;
+    });
+    lines.push(line.join('').trim());
   }
-  return lines.join('\n').trim();
+  const text = lines.join('\n').trim();
+  return firstBodyText.startsWith('/') ? { isPostCommand: true, text } : { text };
 }
 
 /**
@@ -282,6 +295,7 @@ export function flattenLarkMessageContent(
     }
   }
 
+  let isPostCommand: true | undefined;
   let text: string;
   switch (messageType) {
     case 'text': {
@@ -290,7 +304,7 @@ export function flattenLarkMessageContent(
       break;
     }
     case 'post': {
-      text = renderPost(parsed, links, seen, imageKeys);
+      ({ isPostCommand, text } = renderPost(parsed, links, seen, imageKeys));
       break;
     }
     case 'image':
@@ -317,5 +331,5 @@ export function flattenLarkMessageContent(
     text = `${text}\n[links: ${missingLinks.join(' ')}]`.trim();
   }
 
-  return { imageKeys, links, text };
+  return { ...(isPostCommand && { isPostCommand }), imageKeys, links, text };
 }

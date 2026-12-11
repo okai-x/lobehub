@@ -20,6 +20,7 @@ import {
   buildRuntimeKey,
   type DmSettings,
   extractDmSettings,
+  extractGroupSettings,
   extractGuestSettings,
   type GuestSettings,
   type PlatformClient,
@@ -330,6 +331,8 @@ export class BotMessageRouter {
         return dispatchTextCommand(text, commands) !== null;
       },
     );
+    const groupSettings = extractGroupSettings(settings);
+    if (!providerConfig.credentials.verificationToken?.trim()) groupSettings.botAllowFrom = [];
     const { deferMentionThread } = registerHandlers(
       chatBot,
       serverDB,
@@ -338,6 +341,7 @@ export class BotMessageRouter {
       {
         agentId,
         applicationId,
+        groupSettings,
         platform,
         settings,
         userId,

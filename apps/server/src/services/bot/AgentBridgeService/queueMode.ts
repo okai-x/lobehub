@@ -59,7 +59,7 @@ export async function executeWithHooksQueueMode(
 
   let result: ExecAgentResult;
   try {
-    result = await deps.runWithStartupSignal(thread.id, (signal) =>
+    result = await deps.runWithStartupSignal((signal) =>
       aiAgentService.execAgent({
         agentId,
         appContext: topicId ? { topicId } : undefined,
@@ -172,11 +172,11 @@ export async function executeWithHooksQueueMode(
   );
 
   if (result.operationId) {
-    deps.activeOperations.set(thread.id, result.operationId);
+    deps.trackOperation(result.operationId);
 
-    if (deps.consumeStopRequest(thread.id)) {
+    if (deps.consumeStopRequest()) {
       try {
-        await deps.interruptTrackedOperation(thread.id, result.operationId);
+        await deps.interruptTrackedOperation(result.operationId);
       } catch (error) {
         log('executeWithCallback[queue]: deferred stop failed for thread=%s: %O', thread.id, error);
       }

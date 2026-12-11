@@ -185,12 +185,13 @@ export function buildCommands(
       description: 'Stop the current execution',
       handler: async (ctx) => {
         log('command /stop: agent=%s, platform=%s', agentId, platform);
-        const isActive = AgentBridgeService.isThreadActive(ctx.threadId);
+        const target = { applicationId, platform, platformThreadId: ctx.threadId };
+        const isActive = AgentBridgeService.isThreadActive(target);
         if (!isActive) {
           await ctx.post(renderCommandReply('cmdStopNotActive', ctx.replyLocale));
           return;
         }
-        const operationId = AgentBridgeService.getActiveOperationId(ctx.threadId);
+        const operationId = AgentBridgeService.getActiveOperationId(target);
         if (operationId) {
           try {
             const aiAgentService = new AiAgentService(serverDB, userId, {
@@ -202,7 +203,8 @@ export function buildCommands(
               await ctx.post(renderCommandReply('cmdStopUnable', ctx.replyLocale));
               return;
             }
-            AgentBridgeService.clearActiveThread(ctx.threadId);
+            if (AgentBridgeService.getActiveOperationId(target) === operationId)
+              AgentBridgeService.clearActiveThread(target);
             log('command /stop: interrupted operationId=%s', operationId);
           } catch (error) {
             log('command /stop: interruptTask failed: %O', error);
@@ -210,7 +212,7 @@ export function buildCommands(
             return;
           }
         } else {
-          AgentBridgeService.requestStop(ctx.threadId);
+          AgentBridgeService.requestStop(target);
           log('command /stop: queued deferred stop for thread=%s', ctx.threadId);
         }
         await ctx.post(renderCommandReply('cmdStopRequested', ctx.replyLocale));

@@ -27,6 +27,7 @@ export function patchSenderBatches(
   }
   const dispatch = target.dispatchToHandlers.bind(bot);
   target.dispatchToHandlers = async (adapter, threadId, message, context) => {
+    const lark = adapter.name === 'feishu' || adapter.name === 'lark';
     const batches: Message[][] = [];
     for (const source of [...(context?.skipped ?? []), message]) {
       const batch = batches.at(-1);
@@ -34,6 +35,8 @@ export function patchSenderBatches(
       // either side of ordinary content, even when every source has one author.
       if (
         batch &&
+        // Each peer handoff needs its own native mention and access decision.
+        !(lark && source.author.isBot === true) &&
         !isCommand(source) &&
         !isCommand(batch[0]) &&
         getSameSenderMessages(source, [batch[0]]).length > 0

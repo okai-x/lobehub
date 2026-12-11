@@ -20,7 +20,7 @@ import type { MessengerPlatformBinder } from '../types';
 import { runAgentsCommand, runSwitchCommand } from './agents';
 import { modePickerEntries, resolveDefaultMode } from './mode';
 import type { MessengerCommand, MessengerRouterDeps } from './types';
-import { extractDiscordInteractionContext } from './utils';
+import { extractDiscordInteractionContext, messengerThreadTarget } from './utils';
 
 const log = debug('lobe-server:messenger:router');
 
@@ -240,12 +240,13 @@ export function buildCommands(deps: MessengerRouterDeps): MessengerCommand[] {
           await ctx.reply(strings.stopDirectMessageOnly);
           return;
         }
-        const isActive = AgentBridgeService.isThreadActive(ctx.thread.id);
+        const target = messengerThreadTarget(ctx.platform, ctx.link.tenantId, ctx.thread.id);
+        const isActive = AgentBridgeService.isThreadActive(target);
         if (!isActive) {
           await ctx.reply(strings.stopNotActive);
           return;
         }
-        const operationId = AgentBridgeService.getActiveOperationId(ctx.thread.id);
+        const operationId = AgentBridgeService.getActiveOperationId(target);
         if (operationId) {
           try {
             const aiAgentService = new AiAgentService(ctx.serverDB, ctx.link.userId, {
@@ -257,7 +258,8 @@ export function buildCommands(deps: MessengerRouterDeps): MessengerCommand[] {
               await ctx.reply(strings.stopUnable);
               return;
             }
-            AgentBridgeService.clearActiveThread(ctx.thread.id);
+            if (AgentBridgeService.getActiveOperationId(target) === operationId)
+              AgentBridgeService.clearActiveThread(target);
             log('command /stop: interrupted op=%s', operationId);
           } catch (error) {
             log('command /stop: interruptTask failed: %O', error);
@@ -267,7 +269,7 @@ export function buildCommands(deps: MessengerRouterDeps): MessengerCommand[] {
         } else {
           // execAgent hasn't returned an operationId yet — queue the stop so
           // it fires the moment startup completes.
-          AgentBridgeService.requestStop(ctx.thread.id);
+          AgentBridgeService.requestStop(target);
           log('command /stop: queued deferred stop for thread=%s', ctx.thread.id);
         }
         await ctx.reply(strings.stopRequested);

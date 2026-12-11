@@ -1,4 +1,4 @@
-import type { Chat, Message, MessageContext } from 'chat';
+import type { Chat, Message, MessageContext, Thread } from 'chat';
 import debug from 'debug';
 
 import { getBotFeatureAccessState } from '@/business/server/bot/featureAccess';
@@ -19,7 +19,6 @@ import {
   type BotReplyLocale,
   type DmSettings,
   extractDmSettings,
-  extractGroupSettings,
   extractGuestSettings,
   extractReplyEmojis,
   extractUserAllowlist,
@@ -84,6 +83,7 @@ export function registerHandlers(
   commands: BotCommand[],
   info: ResolvedAgentInfo & {
     applicationId: string;
+    groupSettings: GroupSettings;
     platform: string;
     settings?: Record<string, any>;
   },
@@ -91,6 +91,7 @@ export function registerHandlers(
   getRedisClient: () => any,
 ): { deferMentionThread: () => Promise<boolean> } {
   const { agentId, applicationId, platform, userId, workspaceId } = info;
+  const isLarkPlatform = platform === 'lark' || platform === 'feishu';
   const bridge = new AgentBridgeService(serverDB, userId, workspaceId);
   const charLimit = (info.settings?.charLimit as number) || undefined;
   const replyEmojis = extractReplyEmojis(info.settings);
@@ -105,7 +106,6 @@ export function registerHandlers(
   const reactionMode = normalizeBotReactionMode(info.settings?.reactionMode);
   const dmSettings: DmSettings = extractDmSettings(info.settings);
   const guestSettings: GuestSettings = extractGuestSettings(info.settings);
-  const groupSettings: GroupSettings = extractGroupSettings(info.settings);
   const userAllowlist: UserAllowlist = extractUserAllowlist(info.settings);
   /**
    * Operator-configured keywords (). When non-empty, a non-@mention
@@ -216,14 +216,14 @@ export function registerHandlers(
     return detected ?? fallbackReplyLocale;
   };
 
-  const passGatesOrNotify = createAccessGate({
+  const { admitsGroupBotMention, passGatesOrNotify } = createAccessGate({
     agentId,
     applicationId,
     bot,
     client,
     dmSettings,
     getRedisClient,
-    groupSettings,
+    groupSettings: info.groupSettings,
     guestSettings,
     operatorUserId,
     platform,
@@ -279,6 +279,30 @@ export function registerHandlers(
     return dispatchTextCommand(sanitized, commands) !== null;
   };
 
+  const messageSkipReason = async (
+    thread: Thread,
+    message: Message,
+    replyLocale: BotReplyLocale,
+    caller: BotWakeEntryPoint,
+    gateThread: Parameters<typeof passGatesOrNotify>[0] = thread,
+  ): Promise<'access-gate-rejected' | 'command' | undefined> => {
+    if (isLarkPlatform && message.author.isBot === true) {
+      if (
+        message.text.trimStart().startsWith('/') ||
+        !(await admitsGroupBotMention(thread, message))
+      ) {
+        return 'access-gate-rejected';
+      }
+      return;
+    }
+    // Discovery commands such as /whoami answer before the human access gate.
+    if (await tryDispatch(thread, message.text, message.author, replyLocale, { ungatedOnly: true }))
+      return 'command';
+    if (!(await passGatesOrNotify(gateThread, message.author, replyLocale, caller)))
+      return 'access-gate-rejected';
+    if (await tryDispatch(thread, message.text, message.author, replyLocale)) return 'command';
+  };
+
   const trackThreadParticipants = createParticipantTracker(bot);
 
   // Observation only: records the decision each branch below already makes (see ./wakeDecision).
@@ -320,7 +344,8 @@ export function registerHandlers(
   const replyOpening = createReplyOpening({
     applicationId,
     client,
-    isBusy: (platformThreadId) => AgentBridgeService.isThreadActive(platformThreadId),
+    isBusy: (platformThreadId) =>
+      AgentBridgeService.isThreadActive({ applicationId, platform, platformThreadId }),
     mode: normalizeBotReplyPlacementMode(info.settings?.replyPlacement),
     opener: createReplyOpener({
       agentId,
@@ -501,26 +526,9 @@ export function registerHandlers(
     // single-user-relaxation logic wouldn't kick in.
     await trackThreadParticipants(thread, [...(context?.skipped ?? []), message]);
 
-    // Side-effect-free `bypassGate` commands (`/whoami`) answer before the
-    // gate so a not-yet-configured operator can discover their own ID.
-    if (
-      await tryDispatch(thread, message.text, message.author, replyLocale, {
-        ungatedOnly: true,
-      })
-    ) {
-      observe('onNewMention', message, thread, 'skip', 'command');
-      return;
-    }
-
-    // Gate first — must run before tryDispatch so a /command from a
-    // non-allowlisted sender can't slip through and side-effect.
-    if (!(await passGatesOrNotify(thread, message.author, replyLocale, 'onNewMention'))) {
-      observe('onNewMention', message, thread, 'skip', 'access-gate-rejected');
-      return;
-    }
-
-    if (await tryDispatch(thread, message.text, message.author, replyLocale)) {
-      observe('onNewMention', message, thread, 'skip', 'command');
+    const skip = await messageSkipReason(thread, message, replyLocale, 'onNewMention');
+    if (skip) {
+      observe('onNewMention', message, thread, 'skip', skip);
       return;
     }
 
@@ -607,7 +615,11 @@ export function registerHandlers(
         standDown: await canStandDown(thread),
       });
     } catch (error) {
-      const operationId = AgentBridgeService.getActiveOperationId(thread.id);
+      const operationId = AgentBridgeService.getActiveOperationId({
+        applicationId,
+        platform,
+        platformThreadId: thread.id,
+      });
       log(
         'onNewMention: unhandled error from handleMention: operationId=%s, %O',
         operationId,
@@ -633,7 +645,8 @@ export function registerHandlers(
       message,
     ]);
     remember('onSubscribedMessage', [...(context?.skipped ?? []), message], thread);
-    if (message.author.isBot === true) return;
+    // Only an explicit Lark/Feishu peer mention can continue a subscribed bot conversation.
+    if (message.author.isBot === true && (!isLarkPlatform || message.isMention !== true)) return;
     const replyLocale = detectReplyLocale(message);
 
     // Group / channel / thread policy: only respond when the bot is @-mentioned.
@@ -726,33 +739,19 @@ export function registerHandlers(
       );
     }
 
-    // Side-effect-free `bypassGate` commands (`/whoami`) answer before the
-    // gate so a not-yet-configured operator can discover their own ID.
-    if (
-      await tryDispatch(thread, message.text, message.author, replyLocale, {
-        ungatedOnly: true,
-      })
-    ) {
-      observe('onSubscribedMessage', message, thread, 'skip', 'command', true);
-      return;
-    }
-
-    // Gate before tryDispatch so a /command from a non-allowlisted sender
-    // (or in a disabled DM/group scope) cannot side-effect.
-    // A wake the bot started itself answers chatter nobody asked it to join: if the sender is not
-    // allowed, drop it quietly rather than posting a rejection notice into the thread.
+    // A wake the bot initiated should decline unauthorized chatter quietly.
     const gateThread = initiation
       ? { id: thread.id, isDM: thread.isDM, post: async () => undefined }
       : thread;
-    if (
-      !(await passGatesOrNotify(gateThread, message.author, replyLocale, 'onSubscribedMessage'))
-    ) {
-      observe('onSubscribedMessage', message, thread, 'skip', 'access-gate-rejected', true);
-      return;
-    }
-
-    if (await tryDispatch(thread, message.text, message.author, replyLocale)) {
-      observe('onSubscribedMessage', message, thread, 'skip', 'command', true);
+    const skip = await messageSkipReason(
+      thread,
+      message,
+      replyLocale,
+      'onSubscribedMessage',
+      gateThread,
+    );
+    if (skip) {
+      observe('onSubscribedMessage', message, thread, 'skip', skip, true);
       return;
     }
 
@@ -899,7 +898,11 @@ export function registerHandlers(
         wakeKind,
       });
     } catch (error) {
-      const operationId = AgentBridgeService.getActiveOperationId(thread.id);
+      const operationId = AgentBridgeService.getActiveOperationId({
+        applicationId,
+        platform,
+        platformThreadId: thread.id,
+      });
       log(
         'onSubscribedMessage: unhandled error from handleSubscribedMessage: operationId=%s, %O',
         operationId,

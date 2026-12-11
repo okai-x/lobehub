@@ -149,13 +149,15 @@ const mention = async (
   const service = new AgentBridgeService(FAKE_DB, USER_ID);
   await service.handleMention(thread, createMessage(), {
     agentId: 'agent-1',
-    botContext: { platformThreadId: THREAD_ID } as any,
+    botContext: { ...target, isOwner: false },
     botSettings: { processingMessage: true },
     client,
     replyLocale: 'en-US',
     ...overrides,
   });
 };
+
+const target = { applicationId: 'app-1', platform: 'discord', platformThreadId: THREAD_ID };
 
 describe('AgentBridgeService local mode', () => {
   beforeEach(() => {
@@ -164,7 +166,7 @@ describe('AgentBridgeService local mode', () => {
     mockTopicFindById.mockResolvedValue({ id: 'topic-1', title: 'Existing' });
     mockInterruptTask.mockResolvedValue({ success: true });
     // The tracked operation map is process-wide; isolate each case.
-    AgentBridgeService.clearActiveThread(THREAD_ID);
+    AgentBridgeService.clearActiveThread(target);
   });
 
   it('edits the progress message with the final reply and returns the topic', async () => {
@@ -441,7 +443,7 @@ describe('AgentBridgeService local mode', () => {
 
   it('interrupts the operation once known when /stop arrived during startup', async () => {
     mockExecAgent.mockImplementation(async () => {
-      AgentBridgeService.requestStop(THREAD_ID);
+      AgentBridgeService.requestStop(target);
       return okResult();
     });
     const { thread } = createThread();
@@ -450,12 +452,12 @@ describe('AgentBridgeService local mode', () => {
     const service = new AgentBridgeService(FAKE_DB, USER_ID);
     const pending = service.handleMention(thread, createMessage(), {
       agentId: 'agent-1',
-      botContext: { platformThreadId: THREAD_ID } as any,
+      botContext: { ...target, isOwner: false },
       botSettings: { processingMessage: true },
       client: createClient().client,
     });
     await vi.waitFor(() => expect(mockInterruptTask).toHaveBeenCalledWith({ operationId: 'op-1' }));
-    expect(AgentBridgeService.getActiveOperationId(THREAD_ID)).toBeUndefined();
+    expect(AgentBridgeService.getActiveOperationId(target)).toBeUndefined();
 
     const hooks = mockExecAgent.mock.calls[0][0].hooks;
     await hooks.find((h: any) => h.id === 'bot-completion').handler({ reason: 'interrupted' });

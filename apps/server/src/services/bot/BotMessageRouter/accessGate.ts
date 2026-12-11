@@ -1,4 +1,4 @@
-import type { Chat } from 'chat';
+import type { Chat, Message, Thread } from 'chat';
 import debug from 'debug';
 
 import { getBotFeatureAccessState } from '@/business/server/bot/featureAccess';
@@ -70,7 +70,16 @@ export const createAccessGate = ({
   userAllowlist,
   userId,
   workspaceId,
-}: AccessGateParams): BotAccessGate => {
+}: AccessGateParams) => {
+  const channelAccess = () =>
+    getBotFeatureAccessState({
+      action: 'runtime',
+      applicationId,
+      platform,
+      userId,
+      workspaceId: workspaceId ?? undefined,
+    });
+
   /**
    * Global user-level gate. Applied **before** any per-scope policy so a
    * populated `allowFrom` restricts every inbound surface (DMs, group
@@ -329,12 +338,7 @@ export const createAccessGate = ({
    * (`/stop` cancelling a run, `/new` resetting state) for senders the
    * normal message path would have rejected.
    */
-  const passGatesOrNotify = async (
-    thread: { id: string; isDM?: boolean; post: (t: string) => Promise<unknown> },
-    author: { userId?: string; userName?: string },
-    replyLocale: BotReplyLocale,
-    caller: string,
-  ): Promise<boolean> => {
+  const passGatesOrNotify: BotAccessGate = async (thread, author, replyLocale, caller) => {
     /**
      * Group-scope rejection notices land in the platform's reply thread
      * (on Discord, the auto-created thread under the @mention). The
@@ -354,13 +358,7 @@ export const createAccessGate = ({
       }
     };
 
-    const featureAccess = await getBotFeatureAccessState({
-      action: 'runtime',
-      applicationId,
-      platform,
-      userId,
-      workspaceId: workspaceId ?? undefined,
-    });
+    const featureAccess = await channelAccess();
 
     // Plan state must not leak to senders/groups the bot is configured to
     // ignore: both the enforce-mode denial and the rollout notice are only
@@ -472,5 +470,20 @@ export const createAccessGate = ({
     return false;
   };
 
-  return passGatesOrNotify;
+  const admitsGroupBotMention = async (
+    thread: Pick<Thread, 'id' | 'isDM'>,
+    { author, isMention }: Pick<Message, 'author' | 'isMention'>,
+  ): Promise<boolean> =>
+    (platform === 'lark' || platform === 'feishu') &&
+    author.isBot === true &&
+    !author.isMe &&
+    !thread.isDM &&
+    isMention === true &&
+    groupSettings.policy === 'allowlist' &&
+    !!author.userId &&
+    groupSettings.botAllowFrom.includes(author.userId) &&
+    passesGroupPolicy(thread) &&
+    (await channelAccess()).allowed;
+
+  return { admitsGroupBotMention, passGatesOrNotify };
 };

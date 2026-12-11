@@ -10,6 +10,7 @@ import { createAbortError } from '@/server/services/agentRuntime/abort';
 import { AiAgentService } from '@/server/services/aiAgent';
 import { isQueueAgentRuntimeEnabled } from '@/server/services/queue/impls';
 
+import type { DeferredReplayTarget } from '../deferredReplay';
 import type { BotReplyLocale, PlatformClient } from '../platforms';
 import {
   DEFAULT_BOT_REACTION_MODE,
@@ -18,6 +19,7 @@ import {
   shouldApplyReaction,
   THINKING_REACTION_EMOJI,
 } from '../platforms';
+import { buildRuntimeKey } from '../platforms/utils';
 import { clearReactionState, saveReactionState } from '../reactionState';
 import { renderThrownAgentError } from '../renderThrownError';
 import { renderErrorWithDetails, renderStopped } from '../replyTemplate';
@@ -27,7 +29,6 @@ import { fetchChannelContext, resolveFiles } from './inbound';
 import type {
   ActiveReaction,
   BridgeExecutionDeps,
-  BridgeExecutionResult,
   BridgeHandlerOpts,
   StartupFailureParams,
   ThreadState,
@@ -43,6 +44,15 @@ const TOPIC_STALE_THRESHOLD = 4 * 60 * 60 * 1000; // 4 hours
 // PostgreSQL error code for foreign key constraint violations.
 // See: https://www.postgresql.org/docs/current/errcodes-appendix.html
 const PG_FOREIGN_KEY_VIOLATION = '23503';
+
+/** A thread ID is transport-visible and can be identical across several bot installations. */
+function threadKey(target: DeferredReplayTarget): string {
+  return JSON.stringify([
+    buildRuntimeKey(target.platform, target.applicationId),
+    target.messengerInstallationKey,
+    target.platformThreadId,
+  ]);
+}
 
 /**
  * Platform-agnostic bridge between Chat SDK events and Agent Runtime.
@@ -68,7 +78,7 @@ export class AgentBridgeService {
   private static activeThreads = new Set<string>();
 
   /**
-   * Maps platform thread ID → operationId for active executions.
+   * Maps scoped thread key → operationId for active executions.
    * Used by /stop to interrupt a running agent via AiAgentService.interruptTask.
    */
   private static activeOperations = new Map<string, string>();
@@ -97,26 +107,30 @@ export class AgentBridgeService {
   /**
    * Check if a thread currently has an active agent execution.
    */
-  static isThreadActive(threadId: string): boolean {
-    return AgentBridgeService.activeThreads.has(threadId);
+  static isThreadActive(target: DeferredReplayTarget): boolean {
+    return AgentBridgeService.activeThreads.has(threadKey(target));
   }
 
   /**
    * Get the operationId for an active execution on the given thread.
    */
-  static getActiveOperationId(threadId: string): string | undefined {
-    return AgentBridgeService.activeOperations.get(threadId);
+  static getActiveOperationId(target: DeferredReplayTarget): string | undefined {
+    return AgentBridgeService.activeOperations.get(threadKey(target));
   }
 
   /**
    * Remove a thread from the active set, e.g. when /stop cancels execution.
    */
-  static clearActiveThread(threadId: string): void {
-    AgentBridgeService.activeThreads.delete(threadId);
-    AgentBridgeService.activeOperations.delete(threadId);
-    AgentBridgeService.pendingStopThreads.delete(threadId);
-    AgentBridgeService.startupControllers.delete(threadId);
-    AgentBridgeService.activeReactions.delete(threadId);
+  static clearActiveThread(target: DeferredReplayTarget): void {
+    AgentBridgeService.releaseThread(threadKey(target));
+  }
+
+  private static releaseThread(key: string): void {
+    AgentBridgeService.activeThreads.delete(key);
+    AgentBridgeService.activeOperations.delete(key);
+    AgentBridgeService.pendingStopThreads.delete(key);
+    AgentBridgeService.startupControllers.delete(key);
+    AgentBridgeService.activeReactions.delete(key);
   }
 
   /**
@@ -132,6 +146,7 @@ export class AgentBridgeService {
    * transient reaction error must never abort the main message flow.
    */
   private async setReaction(
+    key: string,
     thread: Thread<ThreadState>,
     message: Message,
     client: PlatformClient | undefined,
@@ -139,7 +154,7 @@ export class AgentBridgeService {
     botContext?: ChatTopicBotContext,
   ): Promise<void> {
     const reactionThreadId = client?.resolveReactionThreadId?.(thread.id, message.id) ?? thread.id;
-    const current = AgentBridgeService.activeReactions.get(thread.id);
+    const current = AgentBridgeService.activeReactions.get(key);
     if (current && current.emoji === nextEmoji && current.userMessageId === message.id) {
       return;
     }
@@ -149,7 +164,7 @@ export class AgentBridgeService {
       () => messenger?.replaceReaction?.(message.id, prevEmoji, nextEmoji) ?? Promise.resolve(),
       'replace reaction',
     );
-    AgentBridgeService.activeReactions.set(thread.id, {
+    AgentBridgeService.activeReactions.set(key, {
       applicationId: botContext?.applicationId,
       emoji: nextEmoji,
       platform: botContext?.platform,
@@ -169,10 +184,10 @@ export class AgentBridgeService {
    * Remove whatever emoji is currently stored for this thread and drop the
    * tracking entry. Safe to call even when no reaction was set.
    */
-  private async clearReaction(thread: Thread<ThreadState>, client?: PlatformClient): Promise<void> {
-    const current = AgentBridgeService.activeReactions.get(thread.id);
+  private async clearReaction(key: string, client?: PlatformClient): Promise<void> {
+    const current = AgentBridgeService.activeReactions.get(key);
     if (!current) return;
-    AgentBridgeService.activeReactions.delete(thread.id);
+    AgentBridgeService.activeReactions.delete(key);
     const messenger = client?.getMessenger(current.reactionThreadId);
     await safeSideEffect(
       () =>
@@ -188,9 +203,10 @@ export class AgentBridgeService {
   /**
    * Mark a thread as waiting for interruption once its operationId is known.
    */
-  static requestStop(threadId: string): void {
-    AgentBridgeService.pendingStopThreads.add(threadId);
-    const controller = AgentBridgeService.startupControllers.get(threadId);
+  static requestStop(target: DeferredReplayTarget): void {
+    const key = threadKey(target);
+    AgentBridgeService.pendingStopThreads.add(key);
+    const controller = AgentBridgeService.startupControllers.get(key);
     if (controller && !controller.signal.aborted) {
       controller.abort(createAbortError('Execution stopped before startup.'));
     }
@@ -199,10 +215,10 @@ export class AgentBridgeService {
   /**
    * Consume a pending stop request for a thread.
    */
-  static consumeStopRequest(threadId: string): boolean {
-    const hasPendingStop = AgentBridgeService.pendingStopThreads.has(threadId);
+  private static consumeStopRequest(key: string): boolean {
+    const hasPendingStop = AgentBridgeService.pendingStopThreads.has(key);
     if (hasPendingStop) {
-      AgentBridgeService.pendingStopThreads.delete(threadId);
+      AgentBridgeService.pendingStopThreads.delete(key);
     }
     return hasPendingStop;
   }
@@ -212,17 +228,17 @@ export class AgentBridgeService {
    * before an operationId exists.
    */
   private static async runWithStartupSignal<T>(
-    threadId: string,
+    key: string,
     task: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     const controller = new AbortController();
-    AgentBridgeService.startupControllers.set(threadId, controller);
+    AgentBridgeService.startupControllers.set(key, controller);
 
     try {
       return await task(controller.signal);
     } finally {
-      if (AgentBridgeService.startupControllers.get(threadId) === controller) {
-        AgentBridgeService.startupControllers.delete(threadId);
+      if (AgentBridgeService.startupControllers.get(key) === controller) {
+        AgentBridgeService.startupControllers.delete(key);
       }
     }
   }
@@ -233,7 +249,7 @@ export class AgentBridgeService {
     this.workspaceId = workspaceId;
   }
 
-  private async interruptTrackedOperation(threadId: string, operationId: string): Promise<void> {
+  private async interruptTrackedOperation(key: string, operationId: string): Promise<void> {
     const aiAgentService = new AiAgentService(this.db, this.userId, {
       workspaceId: this.workspaceId,
     });
@@ -241,11 +257,12 @@ export class AgentBridgeService {
     if (!result.success) {
       throw new Error(`Failed to interrupt operation ${operationId}`);
     }
-    AgentBridgeService.clearActiveThread(threadId);
-    log('interruptTrackedOperation: thread=%s, operationId=%s', threadId, operationId);
+    if (AgentBridgeService.activeOperations.get(key) === operationId)
+      AgentBridgeService.releaseThread(key);
+    log('interruptTrackedOperation: thread=%s, operationId=%s', key, operationId);
   }
 
-  private async finishStartupFailure(params: StartupFailureParams): Promise<void> {
+  private async finishStartupFailure(key: string, params: StartupFailureParams): Promise<void> {
     const {
       alreadyReported,
       client,
@@ -269,12 +286,12 @@ export class AgentBridgeService {
       errorMessage,
     );
 
-    AgentBridgeService.clearActiveThread(thread.id);
+    AgentBridgeService.releaseThread(key);
 
     // A stop is ours to report either way: the completion callback renders an
     // interrupted run, not this local "stopped" acknowledgement.
     if (alreadyReported && !stopped) {
-      await this.clearReaction(thread, client);
+      await this.clearReaction(key, client);
       return;
     }
 
@@ -304,7 +321,7 @@ export class AgentBridgeService {
       }
     }
 
-    await this.clearReaction(thread, client);
+    await this.clearReaction(key, client);
     void userMessage;
   }
 
@@ -326,6 +343,7 @@ export class AgentBridgeService {
     opts: BridgeHandlerOpts,
   ): Promise<void> {
     const { agentId, botContext, charLimit, displayToolCalls } = opts;
+    const key = botContext ? threadKey(botContext) : thread.id;
     const reactionMode = opts.reactionMode ?? DEFAULT_BOT_REACTION_MODE;
     const replyLocale = this.resolveReplyLocale(opts);
 
@@ -338,7 +356,7 @@ export class AgentBridgeService {
     );
 
     // Skip if there's already an active execution for this thread
-    if (AgentBridgeService.activeThreads.has(thread.id)) {
+    if (AgentBridgeService.activeThreads.has(key)) {
       log('handleMention: skipping, thread=%s already has an active execution', thread.id);
       return;
     }
@@ -350,7 +368,8 @@ export class AgentBridgeService {
     // Mark the thread as active and run the rest inside a try/finally so the
     // active flag is ALWAYS released even if a side-effect call (subscribe /
     // startTyping / addReaction) throws on a transient platform network error.
-    AgentBridgeService.activeThreads.add(thread.id);
+    AgentBridgeService.activeOperations.delete(key);
+    AgentBridgeService.activeThreads.add(key);
 
     // A wake the bot started itself (catch-all initiation) may end in silence, so nothing the user
     // can see is shown until the agent starts acting — the same as `handleSubscribedMessage`.
@@ -362,7 +381,7 @@ export class AgentBridgeService {
       // non-essential UX niceties; a transient platform network error here
       // (e.g. ECONNRESET to api.telegram.org) must NOT abort the main flow.
       if (!deferFeedback && shouldApplyReaction(reactionMode, 'received')) {
-        await this.setReaction(thread, message, client, RECEIVED_REACTION_EMOJI, botContext);
+        await this.setReaction(key, thread, message, client, RECEIVED_REACTION_EMOJI, botContext);
       }
 
       // Auto-subscribe to thread (platforms can opt out, e.g. Discord top-level channels)
@@ -381,13 +400,13 @@ export class AgentBridgeService {
       // first LLM call completes (often 5-10s), so without this swap the
       // user would see 👀 for the entire duration of the first LLM call.
       if (!deferFeedback && shouldApplyReaction(reactionMode, 'thinking')) {
-        await this.setReaction(thread, message, client, THINKING_REACTION_EMOJI, botContext);
+        await this.setReaction(key, thread, message, client, THINKING_REACTION_EMOJI, botContext);
       }
 
       try {
         // executeWithCallback handles progress message (post + edit at each step)
         // The final reply is edited into the progress message by onComplete
-        const { topicId } = await this.executeWithCallback(thread, message, {
+        const { topicId } = await executeWithCallback(this.executionDeps(key), thread, message, {
           agentId,
           botContext,
           channelContext,
@@ -416,7 +435,7 @@ export class AgentBridgeService {
           log('handleMention: stored topicId=%s in thread=%s state', topicId, thread.id);
         }
       } catch (error) {
-        const operationId = AgentBridgeService.activeOperations.get(thread.id);
+        const operationId = AgentBridgeService.activeOperations.get(key);
         log('handleMention error: operationId=%s, %O', operationId, error);
         try {
           await thread.post({ markdown: renderThrownAgentError(error, operationId, replyLocale) });
@@ -425,11 +444,11 @@ export class AgentBridgeService {
         }
       }
     } finally {
-      AgentBridgeService.activeThreads.delete(thread.id);
+      AgentBridgeService.activeThreads.delete(key);
       // In queue mode, the callback owns cleanup only after webhook handoff succeeds.
       // If setup fails before that point, clean up locally to avoid leaked reactions.
       if (!queueMode || !queueHandoffSucceeded) {
-        await this.clearReaction(thread, client);
+        await this.clearReaction(key, client);
       }
     }
   }
@@ -443,6 +462,7 @@ export class AgentBridgeService {
     opts: BridgeHandlerOpts,
   ): Promise<void> {
     const { agentId, botContext, charLimit, displayToolCalls } = opts;
+    const key = botContext ? threadKey(botContext) : thread.id;
     const reactionMode = opts.reactionMode ?? DEFAULT_BOT_REACTION_MODE;
     const replyLocale = this.resolveReplyLocale(opts);
     const threadState = await thread.state;
@@ -466,7 +486,7 @@ export class AgentBridgeService {
     // a concurrent message clears topicId (stale reset) and then no-ops
     // in handleMention because the thread is active — dropping the message
     // but leaving state cleared so the next message starts a fresh topic.
-    if (AgentBridgeService.activeThreads.has(thread.id)) {
+    if (AgentBridgeService.activeThreads.has(key)) {
       log(
         'handleSubscribedMessage: skipping, thread=%s already has an active execution',
         thread.id,
@@ -557,7 +577,8 @@ export class AgentBridgeService {
     // try block, and a network error from `thread.startTyping()` would escape
     // before we entered the try — leaving the thread permanently locked
     // ("already has an active execution") until process restart.
-    AgentBridgeService.activeThreads.add(thread.id);
+    AgentBridgeService.activeOperations.delete(key);
+    AgentBridgeService.activeThreads.add(key);
 
     // A follow-up wake may end in silence, so nothing the user can see (👀, typing, progress
     // message) is shown until the agent starts acting — see `deferredFeedback` in `./execute`.
@@ -570,7 +591,14 @@ export class AgentBridgeService {
         // non-essential UX niceties; a transient platform network error here
         // (e.g. ECONNRESET to api.telegram.org) must NOT abort the main flow.
         if (shouldApplyReaction(reactionMode, 'received')) {
-          await this.setReaction(thread, message, opts.client, RECEIVED_REACTION_EMOJI, botContext);
+          await this.setReaction(
+            key,
+            thread,
+            message,
+            opts.client,
+            RECEIVED_REACTION_EMOJI,
+            botContext,
+          );
         }
         await safeSideEffect(() => thread.startTyping(), 'startTyping');
 
@@ -579,13 +607,20 @@ export class AgentBridgeService {
         // first LLM call completes (often 5-10s), so without this swap the
         // user would see 👀 for the entire duration of the first LLM call.
         if (shouldApplyReaction(reactionMode, 'thinking')) {
-          await this.setReaction(thread, message, opts.client, THINKING_REACTION_EMOJI, botContext);
+          await this.setReaction(
+            key,
+            thread,
+            message,
+            opts.client,
+            THINKING_REACTION_EMOJI,
+            botContext,
+          );
         }
       }
 
       try {
         // executeWithCallback handles progress message (post + edit at each step)
-        await this.executeWithCallback(thread, message, {
+        await executeWithCallback(this.executionDeps(key), thread, message, {
           agentId,
           botContext,
           channelContext,
@@ -623,7 +658,7 @@ export class AgentBridgeService {
             'handleSubscribedMessage: stale topicId=%s, resetting and retrying as new mention',
             topicId,
           );
-          AgentBridgeService.activeThreads.delete(thread.id);
+          AgentBridgeService.activeThreads.delete(key);
           await thread.setState({ ...threadState, topicId: undefined });
           return this.handleMention(thread, message, opts);
         }
@@ -637,7 +672,7 @@ export class AgentBridgeService {
           if (deferred) return;
         }
 
-        const operationId = AgentBridgeService.activeOperations.get(thread.id);
+        const operationId = AgentBridgeService.activeOperations.get(key);
         log('handleSubscribedMessage error: operationId=%s, %O', operationId, error);
         try {
           await thread.post({
@@ -648,43 +683,34 @@ export class AgentBridgeService {
         }
       }
     } finally {
-      AgentBridgeService.activeThreads.delete(thread.id);
+      AgentBridgeService.activeThreads.delete(key);
       // In queue mode, the callback owns cleanup only after webhook handoff succeeds.
       if (!queueMode || !queueHandoffSucceeded) {
-        await this.clearReaction(thread, opts.client);
+        await this.clearReaction(key, opts.client);
       }
     }
   }
 
   /**
-   * The slice of this instance the extracted execution stages need. Static
-   * registries are passed by reference so every stage shares one instance.
+   * Scope each execution stage to the same provider and thread, including its startup signal.
    */
-  private executionDeps(): BridgeExecutionDeps {
+  private executionDeps(key: string): BridgeExecutionDeps {
     return {
-      activeOperations: AgentBridgeService.activeOperations,
-      consumeStopRequest: (threadId) => AgentBridgeService.consumeStopRequest(threadId),
+      getActiveOperationId: () => AgentBridgeService.activeOperations.get(key),
+      trackOperation: (operationId) => {
+        AgentBridgeService.activeOperations.set(key, operationId);
+      },
+      consumeStopRequest: () => AgentBridgeService.consumeStopRequest(key),
       db: this.db,
-      finishStartupFailure: (params) => this.finishStartupFailure(params),
-      interruptTrackedOperation: (threadId, operationId) =>
-        this.interruptTrackedOperation(threadId, operationId),
+      finishStartupFailure: (params) => this.finishStartupFailure(key, params),
+      interruptTrackedOperation: (operationId) => this.interruptTrackedOperation(key, operationId),
       loadTimezone: () => this.loadTimezone(),
-      runWithStartupSignal: (threadId, task) =>
-        AgentBridgeService.runWithStartupSignal(threadId, task),
+      runWithStartupSignal: (task) => AgentBridgeService.runWithStartupSignal(key, task),
       setReaction: (thread, message, client, nextEmoji, botContext) =>
-        this.setReaction(thread, message, client, nextEmoji, botContext),
+        this.setReaction(key, thread, message, client, nextEmoji, botContext),
       userId: this.userId,
       workspaceId: this.workspaceId,
     };
-  }
-
-  /** See `executeWithCallback` in `./execute`. */
-  private executeWithCallback(
-    thread: Thread<ThreadState>,
-    userMessage: Message,
-    opts: Parameters<typeof executeWithCallback>[3],
-  ): Promise<BridgeExecutionResult> {
-    return executeWithCallback(this.executionDeps(), thread, userMessage, opts);
   }
 
   /** See `fetchChannelContext` in `./inbound`. */
@@ -704,7 +730,13 @@ export class AgentBridgeService {
     botContext: ChatTopicBotContext | undefined,
     topicId: string,
   ): Promise<boolean> {
-    return deferWhileTopicBusy(this.executionDeps(), thread, message, botContext, topicId);
+    return deferWhileTopicBusy(
+      { db: this.db, userId: this.userId, workspaceId: this.workspaceId },
+      thread,
+      message,
+      botContext,
+      topicId,
+    );
   }
 
   /**
