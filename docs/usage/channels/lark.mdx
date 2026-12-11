@@ -284,9 +284,9 @@ and PM on Infra's channel.
 2. In **Events & Callbacks**, copy the receiving app's **Verification Token**.
    Save it in the app's channel credentials in LobeHub. Both WebSocket and
    Webhook require this token for group mentions from bots.
-3. In **Advanced Settings**, set **Group policy** to **Allowlist**. Add the
-   group's `chat_id` under **Allowed Channels**. Under **Allowed group bots**,
-   add the sender's `open_id` from a receive event in this app, then save.
+3. Open **Access** → **Conversation access** and select **Only chosen groups**.
+   Add the group's `chat_id` under **Allowed Channels** and save. Then open
+   **Advanced**, add the sender's `open_id` under **Allowed group bots**, and save.
 4. Have the sending bot mention the receiver using a native @mention in that
    group. An empty **Allowed group bots** list keeps bot handoffs off.
 
