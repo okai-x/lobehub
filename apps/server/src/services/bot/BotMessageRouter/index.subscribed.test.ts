@@ -157,8 +157,8 @@ describe('BotMessageRouter', () => {
         identity.resolve({ app_name: recipient, open_id: recipient });
         expect(await concurrent).toEqual([200, 200]);
         const at = { tag: 'at', user_id: recipient, user_name: recipient };
-        const post = (...elements: object[]) => ({
-          content: JSON.stringify({ content: [elements] }),
+        const post = (title: string, ...elements: object[]) => ({
+          content: JSON.stringify({ content: [elements], title }),
           message_type: 'post',
         });
         const plainCommand = {
@@ -167,9 +167,11 @@ describe('BotMessageRouter', () => {
         };
         const commands = [
           plainCommand,
-          post(at, { tag: 'text', text: ' /stop' }),
-          post({ ...at, user_id: '@_user_1' }, { tag: 'text', text: ' /stop' }),
+          post('', at, { tag: 'text', text: ' /stop' }),
+          post('Handoff', at, { tag: 'text', text: ' /stop' }),
+          post('', { ...at, user_id: '@_user_1' }, { tag: 'text', text: ' /stop' }),
           post(
+            '',
             at,
             { tag: 'at', user_id: 'kai', user_name: 'Kai' },
             { tag: 'text', text: ' /stop' },
@@ -180,10 +182,13 @@ describe('BotMessageRouter', () => {
         await mockHandleMention.mock.calls[0][0].subscribe();
         for (const body of commands) expect(await deliver(token, true, sender, body)).toBe(200);
         expect(mockHandleSubscribedMessage).not.toHaveBeenCalled();
-        const prose = post(at, { tag: 'text', text: ' Please document /stop for support.' });
+        const prose = post('Handoff', at, {
+          tag: 'text',
+          text: ' Please document /stop for support.',
+        });
         expect(await deliver(token, true, sender, prose)).toBe(200);
         expect(mockHandleSubscribedMessage.mock.calls[0][1].text).toBe(
-          '@' + recipient + ' Please document /stop for support.',
+          'Handoff\n@' + recipient + ' Please document /stop for support.',
         );
         expect(getBotInfo).toHaveBeenCalledTimes(4);
         for (const handler of [mockHandleMention, mockHandleSubscribedMessage]) {

@@ -91,7 +91,7 @@ export function extractLarkDocLinks(text: string): LarkDocLink[] {
 export interface FlattenedLarkContent {
   /** Feishu message image keys found in post nodes, in rich-text order. */
   imageKeys: string[];
-  /** A rich post whose first content after native mentions starts with a slash. */
+  /** A rich post whose body starts with a slash after leading native mentions. */
   isPostCommand?: true;
   /** Every http(s) link found in the content, document links included, deduplicated. */
   links: string[];
@@ -216,7 +216,7 @@ function renderPost(
       : Array.isArray(post.content)
         ? post.content
         : [];
-  let firstBodyText = lines[0];
+  let firstBodyText = '';
   for (const paragraph of paragraphs) {
     const elements = Array.isArray(paragraph) ? paragraph : [paragraph];
     const line = elements.map((el) => {
@@ -227,7 +227,7 @@ function renderPost(
     lines.push(line.join('').trim());
   }
   const text = lines.join('\n').trim();
-  return firstBodyText?.startsWith('/') ? { isPostCommand: true, text } : { text };
+  return firstBodyText.startsWith('/') ? { isPostCommand: true, text } : { text };
 }
 
 /**
