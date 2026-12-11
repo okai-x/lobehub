@@ -41,12 +41,11 @@ describe('FeishuWSConnection', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
 
-  function createConnection(
-    overrides?: Partial<Parameters<(typeof FeishuWSConnection)['prototype']['start']>>,
-  ) {
+  function createConnection() {
     return new FeishuWSConnection({
       appId: 'cli_test',
       appSecret: 'test_secret',
@@ -74,9 +73,39 @@ describe('FeishuWSConnection', () => {
   });
 
   describe('event forwarding', () => {
-    it('should forward im.message.receive_v1 events to webhook URL', async () => {
-      const conn = createConnection();
-      await conn.start();
+    const appUrl = 'https://public.example.com';
+    it.each([
+      {
+        destination: 'http://localhost:3210',
+        internalUrl: 'http://localhost:3210/',
+        platform: 'lark',
+      },
+      {
+        destination: 'http://localhost:3210',
+        internalUrl: 'http://localhost:3210',
+        platform: 'feishu',
+      },
+      { destination: appUrl, internalUrl: undefined, platform: 'lark' },
+    ])('posts $platform events to $destination', async ({ destination, internalUrl, platform }) => {
+      vi.stubEnv('APP_URL', appUrl);
+      vi.stubEnv('INTERNAL_APP_URL', internalUrl);
+      vi.stubEnv('DISABLE_REDIS', '1');
+      // The app environment is read when its module is imported.
+      vi.resetModules();
+      const { Chat } = await import('chat');
+      vi.spyOn(Chat.prototype, 'initialize').mockResolvedValue(undefined);
+      vi.spyOn(Chat.prototype, 'shutdown').mockResolvedValue(undefined);
+      const { FeishuClientFactory } = await import('./client');
+      const client = new FeishuClientFactory().createClient(
+        {
+          applicationId: 'cli_test',
+          credentials: { appSecret: 'test_secret', verificationToken: 'test_token' },
+          platform,
+          settings: { connectionMode: 'websocket' },
+        },
+        { appUrl },
+      );
+      await client.start();
 
       const eventData = {
         message: {
@@ -87,10 +116,14 @@ describe('FeishuWSConnection', () => {
         sender: { sender_id: { open_id: 'ou_test' } },
       };
 
-      await capturedEventHandlers['im.message.receive_v1'](eventData);
+      try {
+        await capturedEventHandlers['im.message.receive_v1'](eventData);
+      } finally {
+        await client.stop();
+      }
 
       expect(fetch).toHaveBeenCalledWith(
-        'http://localhost:3000/api/agent/webhooks/feishu/test_app',
+        `${destination}/api/agent/webhooks/${platform}/cli_test`,
         expect.objectContaining({
           body: expect.any(String),
           headers: { 'Content-Type': 'application/json' },
@@ -101,7 +134,7 @@ describe('FeishuWSConnection', () => {
       const fetchCall = vi.mocked(fetch).mock.calls[0];
       const body = JSON.parse(fetchCall[1]!.body as string);
       expect(body.schema).toBe('2.0');
-      expect(body.header.event_type).toBe('im.message.receive_v1');
+      expect(body.header).toEqual({ event_type: 'im.message.receive_v1', token: 'test_token' });
       expect(body.event).toEqual(eventData);
     });
   });
