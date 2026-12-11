@@ -127,16 +127,13 @@ export interface StartupFailureParams {
  * state lives on the class.
  */
 export interface BridgeExecutionDeps {
-  activeOperations: Map<string, string>;
-  consumeStopRequest: (threadId: string) => boolean;
+  consumeStopRequest: () => boolean;
   db: LobeChatDatabase;
   finishStartupFailure: (params: StartupFailureParams) => Promise<void>;
-  interruptTrackedOperation: (threadId: string, operationId: string) => Promise<void>;
+  getActiveOperationId: () => string | undefined;
+  interruptTrackedOperation: (operationId: string) => Promise<void>;
   loadTimezone: () => Promise<string | undefined>;
-  runWithStartupSignal: <T>(
-    threadId: string,
-    task: (signal: AbortSignal) => Promise<T>,
-  ) => Promise<T>;
+  runWithStartupSignal: <T>(task: (signal: AbortSignal) => Promise<T>) => Promise<T>;
   setReaction: (
     thread: Thread<ThreadState>,
     message: Message,
@@ -144,6 +141,7 @@ export interface BridgeExecutionDeps {
     nextEmoji: string,
     botContext?: ChatTopicBotContext,
   ) => Promise<void>;
+  trackOperation: (operationId: string) => void;
   userId: string;
   workspaceId?: string;
 }

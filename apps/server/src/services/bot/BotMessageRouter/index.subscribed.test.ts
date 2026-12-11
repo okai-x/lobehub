@@ -1,15 +1,20 @@
+import { LarkAdapter, LarkApiClient } from '@lobechat/chat-adapter-feishu';
+import type * as ChatSdk from 'chat';
 import { Chat } from 'chat';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BotMessageRouter } from './index';
 import {
+  createMemoryState,
   makeProvider,
   mockAppendToList,
+  mockCreateAdapter,
   mockDispatchToHandlers,
   mockFindEnabledByPlatform,
   mockGetBotFeatureAccessState,
   mockGetList,
   mockGetPlatform,
+  mockHandleMention,
   mockHandleSubscribedMessage,
   mockOnSubscribedMessage,
   resetBotMessageRouterMocks,
@@ -33,7 +38,10 @@ vi.mock('@/envs/app', async () => (await import('./testUtils')).appModule());
 vi.mock('@chat-adapter/state-ioredis', async () =>
   (await import('./testUtils')).stateIoredisModule(),
 );
-vi.mock('chat', async () => (await import('./testUtils')).chatModule());
+vi.mock('chat', async (importOriginal) => ({
+  ...(await importOriginal<typeof ChatSdk>()),
+  Chat: (await import('./testUtils')).chatModule().Chat,
+}));
 vi.mock('../deferredMessages', async () => (await import('./testUtils')).deferredMessagesModule());
 vi.mock('../mergeMessages', async (importOriginal) =>
   (await import('./testUtils')).mergeMessagesModule(importOriginal),
@@ -49,6 +57,94 @@ describe('BotMessageRouter', () => {
     vi.clearAllMocks();
     resetBotMessageRouterMocks();
   });
+
+  it.each([
+    ['hr', 'pm', 'bot'],
+    ['pm', 'infra', 'app'],
+  ])(
+    'routes native %s mentions to %s before and after subscription (sender_type %s)',
+    async (sender, recipient, senderType) => {
+      const token = 'verify-token';
+      const credentials = { appSecret: 'secret', verificationToken: token };
+      const sdk = await vi.importActual<typeof ChatSdk>('chat');
+      const state = createMemoryState();
+      vi.mocked(Chat).mockImplementationOnce(function (config) {
+        return new sdk.Chat({ ...config, state: state as unknown as typeof config.state });
+      });
+      const adapter = new LarkAdapter({ ...credentials, appId: recipient, platform: 'lark' });
+      mockCreateAdapter.mockReturnValueOnce({ lark: adapter });
+      const spies = [
+        vi.spyOn(LarkApiClient.prototype, 'getTenantAccessToken').mockResolvedValue('token'),
+        vi
+          .spyOn(LarkApiClient.prototype, 'getBotInfo')
+          .mockResolvedValue({ app_name: recipient, open_id: recipient }),
+        vi.spyOn(LarkApiClient.prototype, 'getUserInfo').mockResolvedValue(null),
+      ];
+      mockFindEnabledByPlatform.mockResolvedValue([
+        makeProvider({
+          applicationId: recipient,
+          credentials,
+          platform: 'lark',
+          settings: {
+            allowFrom: [{ id: 'kai' }],
+            groupAllowFrom: [{ id: 'oc_team' }],
+            groupBotAllowFrom: [{ id: sender }],
+            groupPolicy: 'allowlist',
+          },
+        }),
+      ]);
+      mockHandleMention.mockImplementationOnce(async (thread) => thread.subscribe());
+      const webhook = new BotMessageRouter().getWebhookHandler('lark', recipient);
+      let serial = 0;
+      const deliver = async (
+        verificationToken: string | undefined,
+        mentions: boolean,
+        openId: string,
+      ) => {
+        const pending: Promise<unknown>[] = [];
+        const request = new Request('https://example.com/webhook', {
+          method: 'POST',
+          body: JSON.stringify({
+            event: {
+              message: {
+                chat_id: 'oc_team',
+                chat_type: 'group',
+                content: JSON.stringify({
+                  text: mentions ? '@_user_1 review' : '@' + recipient + ' review',
+                }),
+                create_time: '1700000000000',
+                mentions: mentions
+                  ? [{ id: { open_id: recipient }, key: '@_user_1', name: recipient }]
+                  : [],
+                message_id: 'om_' + ++serial,
+                message_type: 'text',
+              },
+              sender: { sender_id: { open_id: openId }, sender_type: senderType },
+            },
+            header: { event_type: 'im.message.receive_v1', token: verificationToken },
+          }),
+        });
+        const response = await webhook(request, { waitUntil: (work) => pending.push(work) });
+        await Promise.all(pending);
+        return response.status;
+      };
+      try {
+        expect(await deliver('wrong', true, sender)).toBe(401);
+        expect(await deliver(undefined, true, sender)).toBe(401);
+        expect(await deliver(token, false, sender)).toBe(200);
+        expect(await deliver(token, true, recipient)).toBe(200);
+        expect(await deliver(token, true, '')).toBe(200);
+        expect(mockHandleMention).not.toHaveBeenCalled();
+        for (const handler of [mockHandleMention, mockHandleSubscribedMessage]) {
+          expect(await deliver(token, true, sender)).toBe(200);
+          expect(handler).toHaveBeenCalledTimes(1);
+          expect(handler.mock.calls[0][1].author).toMatchObject({ isBot: true, userId: sender });
+        }
+      } finally {
+        spies.forEach((spy) => spy.mockRestore());
+      }
+    },
+  );
 
   describe('onSubscribedMessage policy', () => {
     // introduced single-human thread relaxation: a non-mention

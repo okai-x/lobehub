@@ -160,7 +160,7 @@ export async function executeWithHooksLocalMode(
     const getElapsedMs = () => (operationStartTime > 0 ? Date.now() - operationStartTime : 0);
 
     deps
-      .runWithStartupSignal(thread.id, (signal) =>
+      .runWithStartupSignal((signal) =>
         aiAgentService.execAgent({
           agentId,
           appContext: topicId ? { topicId } : undefined,
@@ -531,11 +531,11 @@ export async function executeWithHooksLocalMode(
         }
 
         if (result.operationId) {
-          deps.activeOperations.set(thread.id, result.operationId);
+          deps.trackOperation(result.operationId);
 
-          if (deps.consumeStopRequest(thread.id)) {
+          if (deps.consumeStopRequest()) {
             try {
-              await deps.interruptTrackedOperation(thread.id, result.operationId);
+              await deps.interruptTrackedOperation(result.operationId);
             } catch (error) {
               log(
                 'executeWithCallback[local]: deferred stop failed for thread=%s: %O',
@@ -583,7 +583,7 @@ export async function executeWithHooksLocalMode(
         // error inside the resolved-then path), the operationId may already
         // have been stashed in activeOperations — surface it so the failure
         // is traceable instead of opaque.
-        const fallbackOperationId = deps.activeOperations.get(thread.id);
+        const fallbackOperationId = deps.getActiveOperationId();
 
         await showNotice(
           renderThrownAgentError(error, fallbackOperationId, replyLocale),

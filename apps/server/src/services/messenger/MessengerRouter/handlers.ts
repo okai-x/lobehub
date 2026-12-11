@@ -22,7 +22,7 @@ import type { MessengerPlatformBinder } from '../types';
 import { handleCallbackAction } from './callbacks';
 import { handleSlashCommand } from './commands';
 import type { MessengerRouterDeps } from './types';
-import { parseCommand, userIsWorkspaceMember } from './utils';
+import { messengerThreadTarget, parseCommand, userIsWorkspaceMember } from './utils';
 import { handleChannelJoin } from './welcome';
 
 const log = debug('lobe-server:messenger:router');
@@ -453,28 +453,16 @@ export async function dispatchToAgent(
   //                               topicId and continues in the same topic.
   //                               Falls back to `handleMention` internally
   //                               if no topicId is cached (defensive).
+  const target = messengerThreadTarget(platform, link.tenantId, thread.id);
   const bridgeOpts = {
     agentId,
     botContext: {
       ...buildBotContext({
-        // Per-install applicationId so the agent runtime can distinguish
-        // workspaces in its own bookkeeping (logs, traces, dedupe).
-        applicationId: link.tenantId
-          ? `messenger-${platform}-${link.tenantId}`
-          : `messenger-${platform}`,
+        ...target,
         authorUserId: message.author?.userId,
         operatorUserId: link.platformUserId,
-        platform,
-        platformThreadId: thread.id,
       }),
-      // Explicit, deterministic marker that this run originated from the
-      // shared Messenger bot. `BotCallbackService` uses the presence of this
-      // field to resolve credentials via the messenger install store instead
-      // of `agent_bot_providers` (which has no row for messenger flows).
-      // Format matches `MessengerInstallationStore.resolveByKey` keys.
-      messengerInstallationKey: link.tenantId
-        ? `${platform}:${link.tenantId}`
-        : `${platform}:singleton`,
+      messengerInstallationKey: target.messengerInstallationKey,
     },
     client,
   };

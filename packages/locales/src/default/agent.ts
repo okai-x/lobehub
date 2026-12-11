@@ -477,6 +477,13 @@ export default {
   'channel.allowFromNamePlaceholder': 'e.g. Alice (your reminder)',
   'channel.allowFromAdd': 'Add user',
   'channel.allowFromEmpty': 'No users added yet — anyone can interact with the bot.',
+  'channel.groupBotAllowFrom': 'Allowed group bots',
+  'channel.groupBotAllowFromAdd': 'Add bot',
+  'channel.groupBotAllowFromEmpty': 'No bots added.',
+  'channel.groupBotAllowFromHint':
+    'Listed bots can mention this bot in allowed groups. Set the Lark verification token to enable replies.',
+  'channel.groupBotAllowFromIdLabel': 'Bot open ID',
+  'channel.groupBotAllowFromIdPlaceholder': 'ou_…',
   'channel.groupPolicy': 'Group policy',
   'channel.groupPolicyHint': 'Where the bot responds in groups, channels, and threads',
   'channel.groupPolicyAllowlist': 'Allowlist',

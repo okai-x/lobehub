@@ -383,15 +383,7 @@ export const platformsModule = async () => ({
     }
     return [];
   },
-  extractGroupSettings: (settings: Record<string, unknown> | null | undefined) => {
-    const allowFrom = parseAllowlistMock(settings?.groupAllowFrom);
-    const rawPolicy = settings?.groupPolicy as string | undefined;
-    const policy =
-      rawPolicy === 'allowlist' || rawPolicy === 'open' || rawPolicy === 'disabled'
-        ? rawPolicy
-        : 'open';
-    return { allowFrom, policy };
-  },
+  extractGroupSettings: (await import('../platforms/const')).extractGroupSettings,
   extractUserAllowlist: (settings: Record<string, unknown> | null | undefined) => {
     const explicit = parseAllowlistMock(settings?.allowFrom);
     if (explicit.length === 0) return { ids: [] };
@@ -534,18 +526,7 @@ export const platformsModule = async () => ({
     if (inList) return 'allow';
     return params.guestSettings.policy === 'pairing' ? 'pair' : 'reject';
   },
-  shouldHandleGroup: (params: {
-    candidateChannelIds: ReadonlyArray<string | undefined>;
-    groupSettings: { allowFrom: string[]; policy: 'allowlist' | 'disabled' | 'open' };
-    isDM: boolean;
-  }) => {
-    if (params.isDM) return true;
-    if (params.groupSettings.policy === 'disabled') return false;
-    if (params.groupSettings.policy === 'open') return true;
-    const ids = params.candidateChannelIds.filter((id): id is string => Boolean(id));
-    if (ids.length === 0) return false;
-    return ids.some((id) => params.groupSettings.allowFrom.includes(id));
-  },
+  shouldHandleGroup: (await import('../platforms/const')).shouldHandleGroup,
 });
 
 // ==================== Helpers ====================
@@ -597,3 +578,63 @@ export function resetBotMessageRouterMocks() {
   mockGetBotFeatureAccessState.mockResolvedValue({ allowed: true });
   mockChatWebhooks.telegram = mockWebhookHandler;
 }
+
+/** Minimal in-memory `StateAdapter` (same shape as chatSdkContract.test.ts). */
+export const createMemoryState = ({
+  exclusiveLocks = false,
+}: { exclusiveLocks?: boolean } = {}) => {
+  const heldLocks = new Set<string>();
+  const values = new Map<string, unknown>();
+  const lists = new Map<string, unknown[]>();
+  const subscribed = new Set<string>();
+  const queues = new Map<string, unknown[]>();
+  return {
+    acquireLock: async (threadId: string) => {
+      if (exclusiveLocks) {
+        if (heldLocks.has(threadId)) return null;
+        heldLocks.add(threadId);
+      }
+      return { expiresAt: Number.MAX_SAFE_INTEGER, threadId, token: 'token' };
+    },
+    appendToList: async (key: string, value: unknown) => {
+      lists.set(key, [...(lists.get(key) ?? []), value]);
+    },
+    connect: async () => {},
+    delete: async (key: string) => {
+      values.delete(key);
+    },
+    dequeue: async (threadId: string) => queues.get(threadId)?.shift() ?? null,
+    disconnect: async () => {},
+    enqueue: async (threadId: string, entry: unknown) => {
+      const queue = queues.get(threadId) ?? [];
+      // Redis stores JSON; structuredClone would preserve fields that Message.toJSON drops.
+      // eslint-disable-next-line unicorn/prefer-structured-clone
+      queue.push(JSON.parse(JSON.stringify(entry)));
+      queues.set(threadId, queue);
+      return queue.length;
+    },
+    extendLock: async () => true,
+    forceReleaseLock: async () => {},
+    get: async (key: string) => values.get(key) ?? null,
+    getList: async (key: string) => lists.get(key) ?? [],
+    isSubscribed: async (threadId: string) => subscribed.has(threadId),
+    queueDepth: async (threadId: string) => queues.get(threadId)?.length ?? 0,
+    releaseLock: async (lock?: { threadId: string }) => {
+      if (lock) heldLocks.delete(lock.threadId);
+    },
+    set: async (key: string, value: unknown) => {
+      values.set(key, value);
+    },
+    setIfNotExists: async (key: string, value: unknown) => {
+      if (values.has(key)) return false;
+      values.set(key, value);
+      return true;
+    },
+    subscribe: async (threadId: string) => {
+      subscribed.add(threadId);
+    },
+    unsubscribe: async (threadId: string) => {
+      subscribed.delete(threadId);
+    },
+  };
+};
