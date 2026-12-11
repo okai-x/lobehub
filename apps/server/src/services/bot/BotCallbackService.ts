@@ -250,7 +250,13 @@ export class BotCallbackService {
       // Clear the active thread tracker so the thread can accept new messages.
       // In queue mode, the bridge handler's finally block skips this cleanup
       // to keep the thread marked active while the agent runs on the job queue.
-      AgentBridgeService.clearActiveThread(platformThreadId);
+      const target = { applicationId, messengerInstallationKey, platform, platformThreadId };
+      if (
+        !body.operationId ||
+        AgentBridgeService.getActiveOperationId(target) === body.operationId
+      ) {
+        AgentBridgeService.clearActiveThread(target);
+      }
       // Bookkeeping for the bot-wake pipeline (follow-up window, silent-wake budget, stand-down,
       // scheduler). Best-effort and a no-op unless the bot has bot-wake enabled: it never affects
       // delivery.

@@ -16,6 +16,7 @@ const mockTriggerTyping = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 const mockRecordNoReplyLabel = vi.hoisted(() => vi.fn());
 const mockGenerateTopicTitle = vi.hoisted(() => vi.fn());
 const mockBotRouterReplay = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+const mockGetActiveOperationId = vi.hoisted(() => vi.fn().mockReturnValue('op-1'));
 const mockClearActiveThread = vi.hoisted(() => vi.fn());
 const mockRecordWakeRunOutcome = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const mockTouchActivity = vi.hoisted(() => vi.fn().mockResolvedValue(true));
@@ -45,7 +46,10 @@ vi.mock('@/server/modules/AgentRuntime/redis', () => ({
   getAgentRuntimeRedisClient: vi.fn().mockReturnValue(null),
 }));
 vi.mock('../AgentBridgeService', () => ({
-  AgentBridgeService: { clearActiveThread: mockClearActiveThread },
+  AgentBridgeService: {
+    clearActiveThread: mockClearActiveThread,
+    getActiveOperationId: mockGetActiveOperationId,
+  },
 }));
 vi.mock('../BotMessageRouter', () => ({
   getBotMessageRouter: () => ({ replayDeferredMessages: mockBotRouterReplay }),
@@ -201,12 +205,24 @@ describe('BotCallbackService no_reply (queue mode)', () => {
       );
     });
 
+    it('keeps the current run when an older completion arrives', async () => {
+      mockGetActiveOperationId.mockReturnValueOnce('newer-operation');
+      await service.handleCallback(
+        body({ lastAssistantContent: 'Done.', operationId: 'older-operation' }),
+      );
+      expect(mockClearActiveThread).not.toHaveBeenCalled();
+    });
+
     it('still cleans up after silence: thread released, deferred follow-ups replayed, no title', async () => {
       await service.handleCallback(
         body({ lastAssistantContent: 'NO_REPLY:off_topic', wakeKind: 'followup' }),
       );
 
-      expect(mockClearActiveThread).toHaveBeenCalledWith('discord:guild:channel');
+      expect(mockClearActiveThread).toHaveBeenCalledWith({
+        applicationId: 'app-1',
+        platform: 'discord',
+        platformThreadId: 'discord:guild:channel',
+      });
       expect(mockBotRouterReplay).toHaveBeenCalledWith('discord', 'app-1', 'discord:guild:channel');
       expect(mockGenerateTopicTitle).not.toHaveBeenCalled();
     });

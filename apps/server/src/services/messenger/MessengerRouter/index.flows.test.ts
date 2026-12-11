@@ -175,7 +175,12 @@ describe('MessengerRouter text commands', () => {
 
     await sendDm('/stop');
 
-    expect(bridgeStatics.isThreadActive).toHaveBeenCalledWith('slack:D_DM');
+    expect(bridgeStatics.isThreadActive).toHaveBeenCalledWith({
+      applicationId: 'messenger-slack-T_ACME',
+      messengerInstallationKey: 'slack:T_ACME',
+      platform: 'slack',
+      platformThreadId: 'slack:D_DM',
+    });
     expect(mockSlackBinder.sendDmText).toHaveBeenCalledWith('D_DM', strings.stopNotActive);
   });
 
@@ -186,7 +191,12 @@ describe('MessengerRouter text commands', () => {
 
     await sendDm('/stop');
 
-    expect(bridgeStatics.requestStop).toHaveBeenCalledWith('slack:D_DM');
+    expect(bridgeStatics.requestStop).toHaveBeenCalledWith({
+      applicationId: 'messenger-slack-T_ACME',
+      messengerInstallationKey: 'slack:T_ACME',
+      platform: 'slack',
+      platformThreadId: 'slack:D_DM',
+    });
     expect(mockSlackBinder.sendDmText).toHaveBeenCalledWith('D_DM', strings.stopRequested);
   });
 

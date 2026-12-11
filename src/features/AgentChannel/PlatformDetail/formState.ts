@@ -20,6 +20,7 @@ interface ChannelFormSettings {
 const ALLOWLIST_KEYS = new Set([
   'allowFrom',
   'groupAllowFrom',
+  'groupBotAllowFrom',
   // The bot-wake channel lists share the `[{ id }]` row shape (see `BOT_WAKE_SETTING_KEYS`).
   'botWakeAllowChannels',
   'botWakeDenyChannels',

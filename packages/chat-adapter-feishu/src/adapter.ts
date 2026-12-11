@@ -433,6 +433,18 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
       return Response.json({ ok: true });
     }
 
+    const botSender = sender.sender_type === 'bot' || sender.sender_type === 'app';
+    // Chat SDK also recognizes a display name in plain text. For peer bots only
+    // a native mention in a group may reach that dispatch pipeline.
+    if (
+      botSender &&
+      (message.chat_type !== 'group' ||
+        !sender.sender_id?.open_id ||
+        !this.detectBotMention(message))
+    ) {
+      return Response.json({ ok: true });
+    }
+
     // Record P2P chats in the legacy fallback set so `isDM` still answers
     // correctly for any pre-migration threadId in the 2-segment format that
     // doesn't carry an encoded chat type. New threadIds emitted below carry
@@ -471,7 +483,8 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     });
 
     // Create message lazily via factory
-    const messageFactory = () => this.parseRawEvent(message, sender, threadId, messageText);
+    const messageFactory = () =>
+      this.parseRawEvent(message, sender.sender_id.open_id, botSender, threadId, messageText);
 
     // Delegate to Chat SDK pipeline
     this.chat.processMessage(this, threadId, messageFactory, options);
@@ -695,7 +708,8 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
 
   private async parseRawEvent(
     message: LarkMessageBody,
-    sender: { sender_id: { open_id: string }; sender_type: string },
+    openId: string,
+    isBot: boolean,
     threadId: string,
     messageText: string,
   ): Promise<Message<LarkRawMessage>> {
@@ -704,9 +718,6 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
       .replaceAll('@_all', '')
       .trim();
     const formatted = parseMarkdown(cleanText);
-
-    const openId = sender.sender_id.open_id;
-    const isBot = sender.sender_type === 'bot';
 
     // Resolve user display name via contact API (cached, graceful degradation)
     const displayName = (await this.resolveSenderName(openId)) || openId;

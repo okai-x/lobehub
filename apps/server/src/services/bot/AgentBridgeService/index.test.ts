@@ -100,6 +100,8 @@ vi.mock('@/server/services/bot/platforms', async (importOriginal) => {
 const { AgentBridgeService } = await import('./index');
 const { AiAgentService } = await import('@/server/services/aiAgent');
 
+const target = { applicationId: 'app-1', platform: 'discord', platformThreadId: THREAD_ID };
+
 describe('AgentBridgeService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -729,7 +731,7 @@ describe('AgentBridgeService', () => {
 
       await service.handleSubscribedMessage(thread, message, {
         agentId: 'agent-1',
-        botContext: { platformThreadId: THREAD_ID } as any,
+        botContext: { ...target, isOwner: false },
         client,
       });
 
@@ -737,7 +739,7 @@ describe('AgentBridgeService', () => {
       // (startTyping is called twice: once at handler entry as a UX hint,
       // and once inside executeWithWebhooks — both must be safely swallowed.)
       expect(thread.startTyping).toHaveBeenCalled();
-      expect((AgentBridgeService as any).activeThreads.has(THREAD_ID)).toBe(false);
+      expect(AgentBridgeService.isThreadActive(target)).toBe(false);
     });
 
     it('handleSubscribedMessage releases activeThreads when addReaction throws', async () => {
@@ -751,11 +753,11 @@ describe('AgentBridgeService', () => {
 
       await service.handleSubscribedMessage(thread, message, {
         agentId: 'agent-1',
-        botContext: { platformThreadId: THREAD_ID } as any,
+        botContext: { ...target, isOwner: false },
         client,
       });
 
-      expect((AgentBridgeService as any).activeThreads.has(THREAD_ID)).toBe(false);
+      expect(AgentBridgeService.isThreadActive(target)).toBe(false);
     });
 
     it('handleMention releases activeThreads when subscribe throws', async () => {
@@ -767,12 +769,12 @@ describe('AgentBridgeService', () => {
 
       await service.handleMention(thread, message, {
         agentId: 'agent-1',
-        botContext: { platformThreadId: THREAD_ID } as any,
+        botContext: { ...target, isOwner: false },
         client,
       });
 
       expect(thread.subscribe).toHaveBeenCalledTimes(1);
-      expect((AgentBridgeService as any).activeThreads.has(THREAD_ID)).toBe(false);
+      expect(AgentBridgeService.isThreadActive(target)).toBe(false);
     });
 
     it('handleMention releases activeThreads when startTyping throws', async () => {
@@ -784,12 +786,12 @@ describe('AgentBridgeService', () => {
 
       await service.handleMention(thread, message, {
         agentId: 'agent-1',
-        botContext: { platformThreadId: THREAD_ID } as any,
+        botContext: { ...target, isOwner: false },
         client,
       });
 
       expect(thread.startTyping).toHaveBeenCalled();
-      expect((AgentBridgeService as any).activeThreads.has(THREAD_ID)).toBe(false);
+      expect(AgentBridgeService.isThreadActive(target)).toBe(false);
     });
 
     it('back-to-back messages on the same thread are not blocked after a side-effect failure', async () => {
@@ -801,11 +803,11 @@ describe('AgentBridgeService', () => {
       thread1.startTyping = vi.fn().mockRejectedValue(new Error('boom'));
       await service.handleSubscribedMessage(thread1, createMessage(), {
         agentId: 'agent-1',
-        botContext: { platformThreadId: THREAD_ID } as any,
+        botContext: { ...target, isOwner: false },
         client,
       });
       // Sanity: the active flag must have been released after thread1.
-      expect((AgentBridgeService as any).activeThreads.has(THREAD_ID)).toBe(false);
+      expect(AgentBridgeService.isThreadActive(target)).toBe(false);
 
       // Second message on the same thread: must be processed, NOT skipped.
       // (If the thread were locked, the handler would early-return without
@@ -813,7 +815,7 @@ describe('AgentBridgeService', () => {
       const thread2 = createThread({ topicId: 'topic-1' });
       await service.handleSubscribedMessage(thread2, createMessage(), {
         agentId: 'agent-1',
-        botContext: { platformThreadId: THREAD_ID } as any,
+        botContext: { ...target, isOwner: false },
         client,
       });
 

@@ -136,7 +136,11 @@ describe('BotMessageRouter command handlers', () => {
 
       await text(thread, makeMessage('/stop'));
 
-      expect(bridgeStatics.isThreadActive).toHaveBeenCalledWith('telegram:chat-1');
+      expect(bridgeStatics.isThreadActive).toHaveBeenCalledWith({
+        applicationId: 'app-1',
+        platform: 'telegram',
+        platformThreadId: 'telegram:chat-1',
+      });
       expect(thread.post).toHaveBeenCalledWith(renderCommandReply('cmdStopNotActive', EN));
       expect(bridgeStatics.requestStop).not.toHaveBeenCalled();
     });
@@ -147,7 +151,11 @@ describe('BotMessageRouter command handlers', () => {
 
       await text(thread, makeMessage('/stop'));
 
-      expect(bridgeStatics.requestStop).toHaveBeenCalledWith('telegram:chat-1');
+      expect(bridgeStatics.requestStop).toHaveBeenCalledWith({
+        applicationId: 'app-1',
+        platform: 'telegram',
+        platformThreadId: 'telegram:chat-1',
+      });
       expect(AiAgentService).not.toHaveBeenCalled();
       expect(thread.post).toHaveBeenCalledWith(renderCommandReply('cmdStopRequested', EN));
     });
@@ -165,7 +173,11 @@ describe('BotMessageRouter command handlers', () => {
 
       expect(AiAgentService).toHaveBeenCalledWith(FAKE_DB, 'user-1', { workspaceId: undefined });
       expect(interruptTask).toHaveBeenCalledWith({ operationId: 'op-1' });
-      expect(bridgeStatics.clearActiveThread).toHaveBeenCalledWith('telegram:chat-1');
+      expect(bridgeStatics.clearActiveThread).toHaveBeenCalledWith({
+        applicationId: 'app-1',
+        platform: 'telegram',
+        platformThreadId: 'telegram:chat-1',
+      });
       expect(bridgeStatics.requestStop).not.toHaveBeenCalled();
       expect(thread.post).toHaveBeenCalledWith(renderCommandReply('cmdStopRequested', EN));
     });

@@ -175,7 +175,7 @@ describe('AgentBridgeService no_reply and deferred follow-up feedback', () => {
     mockIsRunningOperationAlive.mockResolvedValue(false);
     mockDeferBotMessages.mockResolvedValue(true);
     mockRecordNoReplyLabel.mockResolvedValue('false_wake');
-    AgentBridgeService.clearActiveThread(THREAD_ID);
+    AgentBridgeService.clearActiveThread(botContext);
   });
 
   describe('local mode', () => {
@@ -368,7 +368,7 @@ describe('AgentBridgeService no_reply and deferred follow-up feedback', () => {
       expect(execParams().botPlatformContext.duty).toEqual(duty);
 
       mockExecAgent.mockClear();
-      AgentBridgeService.clearActiveThread(THREAD_ID);
+      AgentBridgeService.clearActiveThread(botContext);
       await subscribed(createThread().thread, client, { duty });
       expect(execParams().botPlatformContext.duty).toBeUndefined();
     });
@@ -381,7 +381,7 @@ describe('AgentBridgeService no_reply and deferred follow-up feedback', () => {
       expect(execParams().botPlatformContext.named).toBe(true);
 
       mockExecAgent.mockClear();
-      AgentBridgeService.clearActiveThread(THREAD_ID);
+      AgentBridgeService.clearActiveThread(botContext);
       await subscribed(createThread().thread, client, { named: true });
       expect(execParams().botPlatformContext.named).toBeUndefined();
     });
@@ -395,7 +395,7 @@ describe('AgentBridgeService no_reply and deferred follow-up feedback', () => {
       expect(execParams().botPlatformContext.followup).toEqual(followup);
 
       mockExecAgent.mockClear();
-      AgentBridgeService.clearActiveThread(THREAD_ID);
+      AgentBridgeService.clearActiveThread(botContext);
       await subscribed(createThread().thread, client, { followup });
       expect(execParams().botPlatformContext.followup).toBeUndefined();
     });

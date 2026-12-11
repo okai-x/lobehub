@@ -109,9 +109,7 @@ vi.mock('@/server/modules/AgentRuntime/redis', () => ({
 }));
 
 vi.mock('../AgentBridgeService', () => ({
-  AgentBridgeService: {
-    clearActiveThread: vi.fn(),
-  },
+  AgentBridgeService: { clearActiveThread: vi.fn(), getActiveOperationId: vi.fn() },
 }));
 
 const mockBotRouterReplay = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));

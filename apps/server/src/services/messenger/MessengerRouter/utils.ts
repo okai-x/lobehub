@@ -82,3 +82,17 @@ export const userIsWorkspaceMember = async (
 
 /** Workspaces exist wherever business features are enabled. */
 export const isWorkspaceFeatureEnabled = (): boolean => ENABLE_BUSINESS_FEATURES;
+
+/** The same installation identity addresses a Messenger run, its /stop, and its callbacks. */
+export function messengerThreadTarget(
+  platform: string,
+  tenantId: string | null,
+  platformThreadId: string,
+) {
+  return {
+    applicationId: tenantId ? `messenger-${platform}-${tenantId}` : `messenger-${platform}`,
+    messengerInstallationKey: `${platform}:${tenantId || 'singleton'}`,
+    platform,
+    platformThreadId,
+  };
+}

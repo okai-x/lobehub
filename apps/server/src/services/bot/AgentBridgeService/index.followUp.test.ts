@@ -124,6 +124,66 @@ describe('AgentBridgeService', () => {
     mockDeferBotMessages.mockResolvedValue(true);
   });
 
+  it.each([
+    ['pm', 'infra', undefined, undefined],
+    ['shared', 'shared', 'lark:team-a', 'lark:team-b'],
+  ])(
+    'isolates startup, stop and operation ownership for %s and %s',
+    async (a, b, installA, installB) => {
+      const thread = createThread();
+      thread.id = 'lark:group:kai';
+      const targets = [
+        {
+          applicationId: a!,
+          messengerInstallationKey: installA,
+          platform: 'lark',
+          platformThreadId: thread.id,
+        },
+        {
+          applicationId: b!,
+          messengerInstallationKey: installB,
+          platform: 'lark',
+          platformThreadId: thread.id,
+        },
+      ];
+      const release = Promise.withResolvers<void>();
+      const signals: AbortSignal[] = [];
+      mockExecAgent.mockImplementation(async ({ signal }) => {
+        const operationId = 'op-' + signals.push(signal);
+        await release.promise;
+        signal.throwIfAborted();
+        return { operationId, success: true, topicId: 'topic' };
+      });
+      const service = new AgentBridgeService(FAKE_DB, USER_ID);
+      const runs = targets.map((target) =>
+        service.handleMention(thread, createMessage(), {
+          agentId: 'agent-1',
+          botContext: { ...target, isOwner: false },
+          client: createClient(),
+        }),
+      );
+      try {
+        await vi.waitFor(() => expect(signals).toHaveLength(2));
+        expect(targets.map((target) => AgentBridgeService.isThreadActive(target))).toEqual([
+          true,
+          true,
+        ]);
+        AgentBridgeService.requestStop(targets[0]);
+        expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+        release.resolve();
+        await Promise.all(runs);
+        expect(targets.map((target) => AgentBridgeService.getActiveOperationId(target))).toEqual([
+          undefined,
+          'op-2',
+        ]);
+      } finally {
+        release.resolve();
+        await Promise.all(runs);
+        targets.forEach((target) => AgentBridgeService.clearActiveThread(target));
+      }
+    },
+  );
+
   describe('follow-up while the topic is still running', () => {
     // Regression for WeChat "one image + one sentence": the two arrive as
     // separate messages, and in queue mode the second one landed while the
@@ -263,7 +323,7 @@ describe('AgentBridgeService', () => {
       expect(thread.post).not.toHaveBeenCalledWith(
         expect.objectContaining({ markdown: expect.stringContaining('执行失败') }),
       );
-      expect((AgentBridgeService as any).activeThreads.has(THREAD_ID)).toBe(false);
+      expect(AgentBridgeService.isThreadActive(opts().botContext)).toBe(false);
     });
 
     it('still surfaces the busy error when it cannot defer', async () => {
