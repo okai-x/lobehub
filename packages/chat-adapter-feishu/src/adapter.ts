@@ -312,6 +312,7 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
   private readonly formatConverter: LarkFormatConverter;
   private _userName: string;
   private _botUserId?: string;
+  private botInfoRequest?: Promise<void>;
   private chat!: ChatInstance;
   private logger!: Logger;
   private static SENDER_NAME_TTL_MS = 10 * 60_000;
@@ -358,16 +359,7 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     // Validate credentials
     await this.api.getTenantAccessToken();
 
-    // Try to fetch bot info for userName/botUserId
-    try {
-      const botInfo = await this.api.getBotInfo();
-      if (botInfo) {
-        if (botInfo.app_name) this._userName = botInfo.app_name;
-        if (botInfo.open_id) this._botUserId = botInfo.open_id;
-      }
-    } catch {
-      // Bot info not critical — continue
-    }
+    await this.loadBotIdentity();
 
     this.logger.info('Initialized %s adapter (botUserId=%s)', this.name, this._botUserId);
   }
@@ -436,13 +428,23 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     const botSender = sender.sender_type === 'bot' || sender.sender_type === 'app';
     // Chat SDK also recognizes a display name in plain text. For peer bots only
     // a native mention in a group may reach that dispatch pipeline.
-    if (
-      botSender &&
-      (message.chat_type !== 'group' ||
-        !sender.sender_id?.open_id ||
-        !this.detectBotMention(message))
-    ) {
-      return Response.json({ ok: true });
+    if (botSender) {
+      if (message.chat_type !== 'group' || !sender.sender_id?.open_id) {
+        return Response.json({ ok: true });
+      }
+
+      // Initialization is best effort for human messages. An authenticated peer
+      // delivery with a native mention can retry a missing recipient identity.
+      if (
+        !this._botUserId &&
+        this.verificationToken?.trim() &&
+        message.mentions?.some((mention) => mention.id?.open_id)
+      ) {
+        await this.loadBotIdentity();
+        if (!this._botUserId)
+          this.logger.warn('Dropping peer mention: recipient Open ID unavailable');
+      }
+      if (!this.detectBotMention(message)) return Response.json({ ok: true });
     }
 
     // Record P2P chats in the legacy fallback set so `isDM` still answers
@@ -751,6 +753,22 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     });
   }
 
+  private loadBotIdentity(): Promise<void> {
+    this.botInfoRequest ??= this.api
+      .getBotInfo()
+      .then((info) => {
+        if (info?.app_name) this._userName = info.app_name;
+        if (info?.open_id) this._botUserId = info.open_id;
+      })
+      .catch(() => {
+        this.logger.debug('Lark bot info request failed');
+      })
+      .finally(() => {
+        this.botInfoRequest = undefined;
+      });
+    return this.botInfoRequest;
+  }
+
   /**
    * Detect whether the bot is @-mentioned in a Lark message.
    *
@@ -759,7 +777,7 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
    * detection (which regexes `@username`) never matches. The authoritative
    * signal is the `mentions[]` array on the event payload — each entry has
    * the mentioned user's `open_id`. We compare against the bot's own
-   * `_botUserId` (loaded during `initialize()` via `getBotInfo`).
+   * `_botUserId` (loaded from the authenticated bot-info API).
    *
    * Returns false when `_botUserId` is unknown (e.g. bot info fetch failed)
    * to avoid false positives from comparing against `undefined`.

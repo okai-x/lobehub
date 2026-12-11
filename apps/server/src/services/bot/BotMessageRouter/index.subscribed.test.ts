@@ -62,7 +62,7 @@ describe('BotMessageRouter', () => {
     ['hr', 'pm', 'bot'],
     ['pm', 'infra', 'app'],
   ])(
-    'routes native %s mentions to %s before and after subscription (sender_type %s)',
+    'recovers recipient identity and routes native %s mentions to %s before and after subscription (sender_type %s)',
     async (sender, recipient, senderType) => {
       const token = 'verify-token';
       const credentials = { appSecret: 'secret', verificationToken: token };
@@ -73,11 +73,16 @@ describe('BotMessageRouter', () => {
       });
       const adapter = new LarkAdapter({ ...credentials, appId: recipient, platform: 'lark' });
       mockCreateAdapter.mockReturnValueOnce({ lark: adapter });
+      const identity = Promise.withResolvers<{ app_name: string; open_id: string }>();
+      const getBotInfo = vi
+        .spyOn(LarkApiClient.prototype, 'getBotInfo')
+        .mockRejectedValueOnce(new Error('Temporarily unavailable at startup'))
+        .mockRejectedValueOnce(new Error('Still unavailable on the first peer delivery'))
+        .mockResolvedValueOnce({ app_name: recipient })
+        .mockReturnValue(identity.promise);
       const spies = [
+        getBotInfo,
         vi.spyOn(LarkApiClient.prototype, 'getTenantAccessToken').mockResolvedValue('token'),
-        vi
-          .spyOn(LarkApiClient.prototype, 'getBotInfo')
-          .mockResolvedValue({ app_name: recipient, open_id: recipient }),
         vi.spyOn(LarkApiClient.prototype, 'getUserInfo').mockResolvedValue(null),
       ];
       mockFindEnabledByPlatform.mockResolvedValue([
@@ -132,11 +137,26 @@ describe('BotMessageRouter', () => {
         expect(await deliver('wrong', true, sender)).toBe(401);
         expect(await deliver(undefined, true, sender)).toBe(401);
         expect(await deliver(token, false, sender)).toBe(200);
-        expect(await deliver(token, true, recipient)).toBe(200);
         expect(await deliver(token, true, '')).toBe(200);
+        expect(getBotInfo).toHaveBeenCalledTimes(1);
+
+        // Neither a failed lookup nor a display name alone establishes the recipient.
+        expect(await deliver(token, true, sender)).toBe(200);
+        expect(await deliver(token, true, sender)).toBe(200);
         expect(mockHandleMention).not.toHaveBeenCalled();
+        expect(mockHandleSubscribedMessage).not.toHaveBeenCalled();
+
+        // A self mention and the genuine peer share one in-flight recovery.
+        const concurrent = Promise.all([
+          deliver(token, true, recipient),
+          deliver(token, true, sender),
+        ]);
+        await vi.waitFor(() => expect(getBotInfo).toHaveBeenCalledTimes(4));
+        identity.resolve({ app_name: recipient, open_id: recipient });
+        expect(await concurrent).toEqual([200, 200]);
+        expect(await deliver(token, true, sender)).toBe(200);
+        expect(getBotInfo).toHaveBeenCalledTimes(4);
         for (const handler of [mockHandleMention, mockHandleSubscribedMessage]) {
-          expect(await deliver(token, true, sender)).toBe(200);
           expect(handler).toHaveBeenCalledTimes(1);
           expect(handler.mock.calls[0][1].author).toMatchObject({ isBot: true, userId: sender });
         }
