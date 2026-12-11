@@ -481,7 +481,7 @@ export default {
   'channel.groupBotAllowFromAdd': 'Add bot',
   'channel.groupBotAllowFromEmpty': 'No bots added.',
   'channel.groupBotAllowFromHint':
-    'Listed bots can mention this bot in allowed groups. Set the Lark verification token to enable replies.',
+    'To receive bot mentions, grant im:message.group_at_msg.include_bot:readonly and publish the receiving app. Save its Verification Token, allowlist the group, and add each sending bot’s open ID here.',
   'channel.groupBotAllowFromIdLabel': 'Bot open ID',
   'channel.groupBotAllowFromIdPlaceholder': 'ou_…',
   'channel.groupPolicy': 'Group policy',

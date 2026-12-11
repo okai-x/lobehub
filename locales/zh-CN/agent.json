@@ -266,7 +266,7 @@
   "channel.groupBotAllowFrom": "允许的群机器人",
   "channel.groupBotAllowFromAdd": "添加机器人",
   "channel.groupBotAllowFromEmpty": "尚未添加机器人。",
-  "channel.groupBotAllowFromHint": "列表中的机器人可以在允许的群组中 @ 此机器人。请设置飞书或 Lark 的验证令牌以启用回复。",
+  "channel.groupBotAllowFromHint": "如需接收其他机器人的群聊 @ 消息，请为接收方应用开通 im:message.group_at_msg.include_bot:readonly 权限并发布新版本。保存该应用的 Verification Token，将群聊加入白名单，并在此添加发送方机器人的 Open ID。",
   "channel.groupBotAllowFromIdLabel": "机器人 Open ID",
   "channel.groupBotAllowFromIdPlaceholder": "ou_…",
   "channel.groupPolicy": "群组策略",
