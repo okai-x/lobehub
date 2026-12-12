@@ -16,23 +16,6 @@ const message = (id: string) =>
   });
 
 describe('sender batch failure isolation', () => {
-  it('dispatches each Lark peer message so commands and mentions receive their own gate decision', async () => {
-    const dispatch = vi.fn().mockResolvedValue(undefined);
-    const bot = { dispatchToHandlers: dispatch };
-    patchSenderBatches(bot as any);
-    const original = message('hr');
-    const handoff = new Message({
-      ...original,
-      author: { ...original.author, isBot: true },
-      isMention: true,
-    });
-    const command = new Message({ ...handoff, id: 'command', text: '/unknown' });
-    await bot.dispatchToHandlers({ name: 'lark' }, 'lark:group:team', command, {
-      skipped: [handoff],
-      totalSinceLastHandler: 2,
-    });
-    expect(dispatch.mock.calls.map((call) => call[2])).toEqual([handoff, command]);
-  });
   it('still delivers later senders when an earlier sender handler rejects', async () => {
     const dispatch = vi
       .fn()

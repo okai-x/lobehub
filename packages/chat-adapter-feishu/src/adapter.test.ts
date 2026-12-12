@@ -550,7 +550,7 @@ describe('LarkAdapter', () => {
       return factory?.();
     }
 
-    it.each(['bot', 'app'])('recognizes a %s sender by its native open ID', async (sender_type) => {
+    it.each(['bot', 'app'])('recognizes a %s sender as isBot', async (sender_type) => {
       const message = makeLarkMessage({
         chat_type: 'group',
         mentions: [{ id: { open_id: 'ou_bot_test' }, key: '@_user_1', name: 'TestBot' }],
@@ -560,14 +560,6 @@ describe('LarkAdapter', () => {
       const parsed = await mockChat.processMessage.mock.calls[0][2]();
       expect(parsed.author).toMatchObject({ isBot: true, isMe: false, userId: 'ou_user_abc' });
       expect(parsed.isMention).toBe(true);
-    });
-
-    it('drops bot text mentions before SDK name matching', async () => {
-      const message = makeLarkMessage({ chat_type: 'group', content: '{"text":"@TestBot Hi"}' });
-      await adapter.handleWebhook(
-        makeRequest(makeWebhookPayload(message, makeSender({ sender_type: 'app' }))),
-      );
-      expect(mockChat.processMessage).not.toHaveBeenCalled();
     });
 
     it('should set isMention=true when bot is in mentions[]', async () => {

@@ -8,10 +8,7 @@ import {
   assertBotFeatureAccess,
   withBotPlatformAccessMeta,
 } from '@/business/server/bot/featureAccess';
-import {
-  AgentBotProviderModel,
-  type DecryptedBotProvider,
-} from '@/database/models/agentBotProvider';
+import { AgentBotProviderModel } from '@/database/models/agentBotProvider';
 import { WorkspaceMemberModel } from '@/database/models/workspaceMember';
 import type { LobeChatDatabase } from '@/database/type';
 import { authedProcedure, router } from '@/libs/trpc/lambda';
@@ -37,7 +34,6 @@ import {
   restrictPlatformToWebhook,
   withResolvedConcurrencySettings,
 } from '@/server/services/bot/platforms';
-import { parseIdList } from '@/server/services/bot/platforms/const';
 import {
   beginFeishuAppRegistration,
   pollFeishuAppRegistration,
@@ -129,26 +125,9 @@ async function describeApplicationIdConflict(
  * `TRPCError(BAD_REQUEST)` — keeps client forms able to highlight the
  * failing field via the existing TRPC error path.
  */
-function assertAccessSettingsForTRPC(
-  platform: string | undefined,
-  fields: BotProviderFieldValues,
-  existing?: DecryptedBotProvider | null,
-): void {
-  const settings = fields.settings ?? existing?.settings;
-  const credentials = fields.credentials ?? existing?.credentials;
-  if (
-    (platform === 'feishu' || platform === 'lark') &&
-    settings?.groupPolicy === 'allowlist' &&
-    parseIdList(settings.groupBotAllowFrom).length > 0 &&
-    !credentials?.verificationToken?.trim()
-  ) {
-    throw new TRPCError({
-      code: 'BAD_REQUEST',
-      message: 'Set the verification token before allowing group bots.',
-    });
-  }
+function assertAccessSettingsForTRPC(settings: Record<string, unknown> | undefined): void {
   try {
-    assertBotAccessSettings(fields.settings);
+    assertBotAccessSettings(settings);
   } catch (e) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
@@ -269,7 +248,7 @@ export const agentBotProviderRouter = router({
           input.settings,
         ),
       };
-      assertAccessSettingsForTRPC(input.platform, payload);
+      assertAccessSettingsForTRPC(payload.settings);
       await assertWatchKeywordsWritable({
         applicationId: input.applicationId,
         platform: input.platform,
@@ -747,6 +726,7 @@ export const agentBotProviderRouter = router({
           value.platform ?? existing?.platform,
           value.settings,
         );
+        assertAccessSettingsForTRPC(value.settings);
         if (targetPlatform) {
           await assertWatchKeywordsWritable({
             applicationId: targetApplicationId,
@@ -757,10 +737,6 @@ export const agentBotProviderRouter = router({
             workspaceId: existing?.workspaceId ?? ctx.workspaceId ?? undefined,
           });
         }
-      }
-
-      if (value.settings || value.credentials || value.platform) {
-        assertAccessSettingsForTRPC(targetPlatform, value, existing);
       }
 
       // Configuring a bot is its owner using it: restart its idle clock.

@@ -206,7 +206,6 @@ export type GroupPolicy = 'open' | 'allowlist' | 'disabled';
 export interface GroupSettings {
   /** Parsed channel / group / thread IDs (matched against `thread.channelId`). */
   allowFrom: string[];
-  botAllowFrom: string[];
   policy: GroupPolicy;
 }
 
@@ -334,38 +333,6 @@ export const allowFromField: FieldSchema = {
   },
 };
 
-/** The group and peer lists use the same labeled ID rows in the channel settings form. */
-export function makeGroupAllowlistField(key: 'groupAllowFrom' | 'groupBotAllowFrom'): FieldSchema {
-  return {
-    key,
-    default: [],
-    description: `channel.${key}Hint`,
-    label: `channel.${key}`,
-    type: 'array',
-    items: {
-      key: 'item',
-      label: '',
-      type: 'object',
-      properties: [
-        {
-          key: 'id',
-          label: `channel.${key}IdLabel`,
-          placeholder: `channel.${key}IdPlaceholder`,
-          required: true,
-          type: 'string',
-        },
-        {
-          key: 'name',
-          label: 'channel.groupAllowFromNameLabel',
-          placeholder: 'channel.groupAllowFromNamePlaceholder',
-          type: 'string',
-        },
-      ],
-    },
-    visibleWhen: { field: 'groupPolicy', value: 'allowlist' },
-  };
-}
-
 /**
  * Group Policy: gate inbound non-DM traffic.
  *
@@ -395,7 +362,34 @@ export function makeGroupPolicyFields(defaults: { policy: GroupPolicy }): FieldS
       label: 'channel.groupPolicy',
       type: 'string',
     },
-    makeGroupAllowlistField('groupAllowFrom'),
+    {
+      key: 'groupAllowFrom',
+      default: [],
+      description: 'channel.groupAllowFromHint',
+      label: 'channel.groupAllowFrom',
+      type: 'array',
+      items: {
+        key: 'item',
+        label: '',
+        type: 'object',
+        properties: [
+          {
+            key: 'id',
+            label: 'channel.groupAllowFromIdLabel',
+            placeholder: 'channel.groupAllowFromIdPlaceholder',
+            required: true,
+            type: 'string',
+          },
+          {
+            key: 'name',
+            label: 'channel.groupAllowFromNameLabel',
+            placeholder: 'channel.groupAllowFromNamePlaceholder',
+            type: 'string',
+          },
+        ],
+      },
+      visibleWhen: { field: 'groupPolicy', value: 'allowlist' },
+    },
   ];
 }
 
@@ -743,11 +737,7 @@ export function extractGroupSettings(
   const policy: GroupPolicy = GROUP_POLICIES.has(rawPolicy as GroupPolicy)
     ? (rawPolicy as GroupPolicy)
     : 'open';
-  return {
-    allowFrom: parseIdList(settings?.groupAllowFrom),
-    botAllowFrom: parseIdList(settings?.groupBotAllowFrom),
-    policy,
-  };
+  return { allowFrom: parseIdList(settings?.groupAllowFrom), policy };
 }
 
 /**
@@ -873,7 +863,7 @@ export function shouldHandleGuest(params: {
  */
 export function shouldHandleGroup(params: {
   candidateChannelIds: ReadonlyArray<string | undefined>;
-  groupSettings: Pick<GroupSettings, 'allowFrom' | 'policy'>;
+  groupSettings: GroupSettings;
   isDM: boolean;
 }): boolean {
   const { candidateChannelIds, groupSettings, isDM } = params;

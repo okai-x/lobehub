@@ -183,25 +183,28 @@ describe('BotMessageRouter', () => {
   );
 
   it.each([
-    ['hr', 'pm', 'bot'],
-    ['pm', 'infra', 'app'],
-  ])(
-    'recovers recipient identity and routes native %s mentions to %s before and after subscription (sender_type %s)',
-    async (sender, recipient, senderType) => {
+    ['feishu', 'open'],
+    ['feishu', 'allowlist'],
+    ['lark', 'open'],
+    ['lark', 'allowlist'],
+  ] as const)(
+    'silently ignores %s bot and app mentions under %s group policy before and after subscription',
+    async (platform, groupPolicy) => {
+      const recipient = 'ou_bot_recipient';
+      const botName = 'pm-bot';
       const token = 'verify-token';
       const credentials = { appSecret: 'secret', verificationToken: token };
       await useInMemoryChat();
-      const adapter = new LarkAdapter({ ...credentials, appId: recipient, platform: 'lark' });
-      mockCreateAdapter.mockReturnValueOnce({ lark: adapter });
-      const identity = Promise.withResolvers<{ app_name: string; open_id: string }>();
-      const getBotInfo = vi
-        .spyOn(LarkApiClient.prototype, 'getBotInfo')
-        .mockRejectedValueOnce(new Error('Temporarily unavailable at startup'))
-        .mockRejectedValueOnce(new Error('Still unavailable on the first peer delivery'))
-        .mockResolvedValueOnce({ app_name: recipient })
-        .mockReturnValue(identity.promise);
+      const adapter = new LarkAdapter({ ...credentials, appId: recipient, platform });
+      const post = vi
+        .spyOn(adapter, 'postMessage')
+        .mockResolvedValue({ id: 'reply', raw: {} as any, threadId: 'thread' });
+      mockCreateAdapter.mockReturnValueOnce({ [platform]: adapter });
       const spies = [
-        getBotInfo,
+        post,
+        vi
+          .spyOn(LarkApiClient.prototype, 'getBotInfo')
+          .mockResolvedValue({ app_name: botName, open_id: recipient }),
         vi.spyOn(LarkApiClient.prototype, 'getTenantAccessToken').mockResolvedValue('token'),
         vi.spyOn(LarkApiClient.prototype, 'getUserInfo').mockResolvedValue(null),
       ];
@@ -209,112 +212,75 @@ describe('BotMessageRouter', () => {
         makeProvider({
           applicationId: recipient,
           credentials,
-          platform: 'lark',
+          platform,
           settings: {
-            allowFrom: [{ id: 'kai' }],
-            groupAllowFrom: [{ id: 'oc_team' }],
-            groupBotAllowFrom: [{ id: sender }],
-            groupPolicy: 'allowlist',
+            allowFrom: [{ id: 'ou_human' }, { id: 'ou_peer_bot' }, { id: 'ou_peer_app' }],
+            ...(groupPolicy === 'allowlist' ? { groupAllowFrom: [{ id: 'oc_team' }] } : {}),
+            groupPolicy,
           },
         }),
       ]);
-      const webhook = new BotMessageRouter().getWebhookHandler('lark', recipient);
+      mockHandleMention.mockImplementationOnce(async (thread) => thread.subscribe());
+      const webhook = new BotMessageRouter().getWebhookHandler(platform, recipient);
       let serial = 0;
       const deliver = async (
-        verificationToken: string | undefined,
-        mentions: boolean,
+        senderType: 'app' | 'bot' | 'user',
         openId: string,
-        body = {
-          content: JSON.stringify({
-            text: mentions ? '@_user_1 review' : '@' + recipient + ' review',
-          }),
-          message_type: 'text',
-        },
+        text: string,
+        nativeMention: boolean,
       ) => {
         const pending: Promise<unknown>[] = [];
         const request = new Request('https://example.com/webhook', {
-          method: 'POST',
           body: JSON.stringify({
             event: {
               message: {
                 chat_id: 'oc_team',
                 chat_type: 'group',
+                content: JSON.stringify({ text }),
                 create_time: '1700000000000',
-                mentions: mentions
-                  ? [{ id: { open_id: recipient }, key: '@_user_1', name: recipient }]
+                mentions: nativeMention
+                  ? [{ id: { open_id: recipient }, key: '@_user_1', name: botName }]
                   : [],
                 message_id: 'om_' + ++serial,
-                ...body,
+                message_type: 'text',
               },
               sender: { sender_id: { open_id: openId }, sender_type: senderType },
             },
-            header: { event_type: 'im.message.receive_v1', token: verificationToken },
+            header: { event_type: 'im.message.receive_v1', token },
           }),
+          method: 'POST',
         });
         const response = await webhook(request, { waitUntil: (work) => pending.push(work) });
         await Promise.all(pending);
-        return response.status;
+        expect(response.status).toBe(200);
       };
-      try {
-        expect(await deliver('wrong', true, sender)).toBe(401);
-        expect(await deliver(undefined, true, sender)).toBe(401);
-        expect(await deliver(token, false, sender)).toBe(200);
-        expect(await deliver(token, true, '')).toBe(200);
-        expect(getBotInfo).toHaveBeenCalledTimes(1);
+      const deliverBotCases = async () => {
+        for (const [senderType, openId] of [
+          ['bot', 'ou_peer_bot'],
+          ['app', 'ou_peer_app'],
+        ] as const) {
+          await deliver(senderType, openId, '@_user_1 review', true);
+          await deliver(senderType, openId, '@' + botName + ' review', false);
+          await deliver(senderType, openId, '@_user_1 /stop', true);
+          await deliver(senderType, openId, '@' + botName + ' /stop', false);
+          await deliver(senderType, openId, '/stop', false);
+        }
+      };
 
-        // Neither a failed lookup nor a display name alone establishes the recipient.
-        expect(await deliver(token, true, sender)).toBe(200);
-        expect(await deliver(token, true, sender)).toBe(200);
+      try {
+        await deliverBotCases();
         expect(mockHandleMention).not.toHaveBeenCalled();
         expect(mockHandleSubscribedMessage).not.toHaveBeenCalled();
+        expect(post).not.toHaveBeenCalled();
 
-        // A self mention and the genuine peer share one in-flight recovery.
-        const concurrent = Promise.all([
-          deliver(token, true, recipient),
-          deliver(token, true, sender),
-        ]);
-        await vi.waitFor(() => expect(getBotInfo).toHaveBeenCalledTimes(4));
-        identity.resolve({ app_name: recipient, open_id: recipient });
-        expect(await concurrent).toEqual([200, 200]);
-        const at = { tag: 'at', user_id: recipient, user_name: recipient };
-        const post = (title: string, ...elements: object[]) => ({
-          content: JSON.stringify({ content: [elements], title }),
-          message_type: 'post',
-        });
-        const plainCommand = {
-          content: JSON.stringify({ text: '@_user_1 /stop' }),
-          message_type: 'text',
-        };
-        const commands = [
-          plainCommand,
-          post('', at, { tag: 'text', text: ' /stop' }),
-          post('Handoff', at, { tag: 'text', text: ' /stop' }),
-          post('', { ...at, user_id: '@_user_1' }, { tag: 'text', text: ' /stop' }),
-          post(
-            '',
-            at,
-            { tag: 'at', user_id: 'kai', user_name: 'Kai' },
-            { tag: 'text', text: ' /stop' },
-          ),
-        ];
-        for (const body of commands) expect(await deliver(token, true, sender, body)).toBe(200);
+        // A human mention subscribes the group thread; subsequent bot/app events stay ignored.
+        await deliver('user', 'ou_human', '@_user_1 hello', true);
         expect(mockHandleMention).toHaveBeenCalledTimes(1);
-        await mockHandleMention.mock.calls[0][0].subscribe();
-        for (const body of commands) expect(await deliver(token, true, sender, body)).toBe(200);
+
+        await deliverBotCases();
+        expect(mockHandleMention).toHaveBeenCalledTimes(1);
         expect(mockHandleSubscribedMessage).not.toHaveBeenCalled();
-        const prose = post('Handoff', at, {
-          tag: 'text',
-          text: ' Please document /stop for support.',
-        });
-        expect(await deliver(token, true, sender, prose)).toBe(200);
-        expect(mockHandleSubscribedMessage.mock.calls[0][1].text).toBe(
-          'Handoff\n@' + recipient + ' Please document /stop for support.',
-        );
-        expect(getBotInfo).toHaveBeenCalledTimes(4);
-        for (const handler of [mockHandleMention, mockHandleSubscribedMessage]) {
-          expect(handler).toHaveBeenCalledTimes(1);
-          expect(handler.mock.calls[0][1].author).toMatchObject({ isBot: true, userId: sender });
-        }
+        expect(post).not.toHaveBeenCalled();
       } finally {
         spies.forEach((spy) => spy.mockRestore());
       }

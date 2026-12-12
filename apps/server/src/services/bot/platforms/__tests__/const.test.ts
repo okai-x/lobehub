@@ -312,15 +312,10 @@ describe('extractUserAllowlist', () => {
 
 describe('extractGroupSettings', () => {
   it('defaults to open when groupPolicy is missing or invalid', () => {
-    expect(extractGroupSettings(undefined)).toEqual({
-      allowFrom: [],
-      botAllowFrom: [],
-      policy: 'open',
-    });
-    expect(extractGroupSettings({})).toEqual({ allowFrom: [], botAllowFrom: [], policy: 'open' });
+    expect(extractGroupSettings(undefined)).toEqual({ allowFrom: [], policy: 'open' });
+    expect(extractGroupSettings({})).toEqual({ allowFrom: [], policy: 'open' });
     expect(extractGroupSettings({ groupPolicy: 'mystery' })).toEqual({
       allowFrom: [],
-      botAllowFrom: [],
       policy: 'open',
     });
   });
@@ -332,12 +327,10 @@ describe('extractGroupSettings', () => {
           { id: 'channel-1', name: '#ops' },
           { id: 'channel-2', name: '#friends' },
         ],
-        groupBotAllowFrom: [{ id: 'ou_peer', name: 'PM' }],
         groupPolicy: 'allowlist',
       }),
     ).toEqual({
       allowFrom: ['channel-1', 'channel-2'],
-      botAllowFrom: ['ou_peer'],
       policy: 'allowlist',
     });
   });
@@ -350,7 +343,6 @@ describe('extractGroupSettings', () => {
       }),
     ).toEqual({
       allowFrom: ['channel-1', 'channel-2', 'channel-3'],
-      botAllowFrom: [],
       policy: 'allowlist',
     });
   });
