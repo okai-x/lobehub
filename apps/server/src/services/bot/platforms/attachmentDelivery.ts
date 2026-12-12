@@ -33,6 +33,8 @@ export interface AttachmentFailure {
 export interface AttachmentSendResult {
   delivered: number;
   failures: AttachmentFailure[];
+  /** Platform message IDs created while delivering attachments, when returned by the platform. */
+  messageIds?: string[];
 }
 
 export const describeAttachmentFailure = (failure: AttachmentFailure): string =>

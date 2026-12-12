@@ -466,7 +466,10 @@ describe('BotMessageRouter', () => {
       await cmdRegexHandler(thread, message);
 
       // /new resets the topic (replace=true) and posts a confirmation.
-      expect(thread.setState).toHaveBeenCalledWith({ topicId: undefined }, { replace: true });
+      expect(thread.setState).toHaveBeenCalledWith(
+        { historyResetAtMs: expect.any(Number), topicId: undefined },
+        { replace: true },
+      );
       expect(thread.post).toHaveBeenCalledTimes(1);
       expect(thread.post.mock.calls[0][0]).not.toContain("aren't authorized");
     });

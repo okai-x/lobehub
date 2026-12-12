@@ -1,7 +1,7 @@
-import { formatSpeakerMessage } from '@lobechat/prompts';
+import { escapeXmlAttr, formatSpeakerMessage } from '@lobechat/prompts';
 import type { BotSenderMetadata } from '@lobechat/types';
 
-import { SOURCE_MESSAGES_FIELD } from './mergeMessages';
+import { getOriginMessageId, SOURCE_MESSAGES_FIELD } from './mergeMessages';
 
 interface RawReferencedMessage {
   author?: { global_name?: string; username?: string };
@@ -22,6 +22,7 @@ interface ReferencedRaw {
 
 interface MessageLike {
   author: { fullName?: string; userId: string; userName?: string };
+  id?: string;
   /**
    * The platform payload. Only the fields this module reads are typed; the
    * rest (e.g. Discord `mentions`) is what `resolveMentions` / `sanitizeUserInput`
@@ -45,7 +46,7 @@ interface FormatPromptOptions {
 }
 
 const wrapReferencedMessage = (sender: string, content: string): string =>
-  `<referenced_message sender="${sender}">${content}</referenced_message>`;
+  `<referenced_message sender="${escapeXmlAttr(sender)}">${content}</referenced_message>`;
 
 /**
  * Extract referenced (replied-to) message from raw payload
@@ -166,20 +167,41 @@ export const resolveBotSenderAvatar = (
   return undefined;
 };
 
+const collectOriginPlatformMessageIds = (
+  message: Pick<MessageLike, 'id'> & {
+    [SOURCE_MESSAGES_FIELD]?: Array<Pick<MessageLike, 'id'>>;
+  },
+): string[] => {
+  const sources = message[SOURCE_MESSAGES_FIELD]?.length
+    ? message[SOURCE_MESSAGES_FIELD]
+    : [message];
+  const ids = new Set<string>();
+  for (const source of sources) {
+    if (!source?.id) continue;
+    const originId = getOriginMessageId({ id: source.id }).trim();
+    if (originId) ids.add(originId);
+  }
+  return [...ids];
+};
+
 /**
  * Build the structured sender block stored on the inbound user message so the
  * workspace UI can show the real platform author instead of the bot owner.
  */
 export const buildBotSender = (
-  message: Pick<MessageLike, 'author' | 'raw'>,
+  message: Pick<MessageLike, 'author' | 'id' | 'raw'> & {
+    [SOURCE_MESSAGES_FIELD]?: Array<Pick<MessageLike, 'id'>>;
+  },
   platform: string,
 ): BotSenderMetadata => {
   const { avatar, id, nickname, username } = resolveSpeaker(message);
+  const platformMessageIds = collectOriginPlatformMessageIds(message);
   return {
     avatar: resolveBotSenderAvatar(avatar, platform, id),
     fullName: nickname || undefined,
     id,
     platform,
+    ...(platformMessageIds.length > 0 ? { platformMessageIds } : undefined),
     // Feishu/Lark fills both fields with the display name — drop the duplicate.
     username: username && username !== nickname ? username : undefined,
   };

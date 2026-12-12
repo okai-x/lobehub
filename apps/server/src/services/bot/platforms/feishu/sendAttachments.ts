@@ -1,4 +1,5 @@
-import type { LarkApiClient } from '@lobechat/chat-adapter-feishu';
+import type { LarkApiClient, LarkThreadReplyTarget } from '@lobechat/chat-adapter-feishu';
+import { replyLarkMedia, resolveLarkThreadReplyTarget } from '@lobechat/chat-adapter-feishu';
 import debug from 'debug';
 
 import type { AttachmentFailure, AttachmentSendResult } from '../attachmentDelivery';
@@ -60,9 +61,14 @@ export const sendFeishuAttachments = async (
   api: LarkApiClient,
   chatId: string,
   attachments: BotMessageAttachment[],
+  replyTarget?: LarkThreadReplyTarget,
 ): Promise<AttachmentSendResult> => {
+  const resolvedReplyTarget = replyTarget
+    ? await resolveLarkThreadReplyTarget(api, replyTarget)
+    : undefined;
   let delivered = 0;
   const failures: AttachmentFailure[] = [];
+  const messageIds: string[] = [];
   for (const [index, att] of attachments.entries()) {
     try {
       const loaded = await loadAttachmentBufferWithDetail(att);
@@ -78,16 +84,26 @@ export const sendFeishuAttachments = async (
         continue;
       }
       const filename = fallbackFilename(att, index);
+      let sentMessageId: string | undefined;
       if (att.type === 'image') {
         const { image_key } = await api.uploadImage(buffer, filename);
-        await api.sendMessageWithMsgType(chatId, 'image', JSON.stringify({ image_key }));
+        const payload = JSON.stringify({ image_key });
+        const sent = resolvedReplyTarget
+          ? await replyLarkMedia(api, resolvedReplyTarget, 'image', payload)
+          : await api.sendMessageWithMsgType(chatId, 'image', payload);
+        sentMessageId = sent?.messageId;
       } else {
         const fileType = inferFeishuFileType(att);
         const { file_key } = await api.uploadFile(buffer, filename, fileType);
         const msgType: 'file' | 'media' | 'audio' =
           att.type === 'video' ? 'media' : att.type === 'audio' ? 'audio' : 'file';
-        await api.sendMessageWithMsgType(chatId, msgType, JSON.stringify({ file_key }));
+        const payload = JSON.stringify({ file_key });
+        const sent = resolvedReplyTarget
+          ? await replyLarkMedia(api, resolvedReplyTarget, msgType, payload)
+          : await api.sendMessageWithMsgType(chatId, msgType, payload);
+        sentMessageId = sent?.messageId;
       }
+      if (sentMessageId) messageIds.push(sentMessageId);
       delivered += 1;
     } catch (error) {
       log(
@@ -104,5 +120,5 @@ export const sendFeishuAttachments = async (
       });
     }
   }
-  return { delivered, failures };
+  return { delivered, failures, ...(messageIds.length > 0 ? { messageIds } : undefined) };
 };

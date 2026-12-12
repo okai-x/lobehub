@@ -90,9 +90,13 @@ export function buildCommands(
         } catch (error) {
           log('command /new: getState failed (mode not preserved): %O', error);
         }
-        await ctx.setState(toolMode ? { toolMode, topicId: undefined } : { topicId: undefined }, {
-          replace: true,
-        });
+        const historyResetAtMs = Date.now();
+        await ctx.setState(
+          toolMode
+            ? { historyResetAtMs, toolMode, topicId: undefined }
+            : { historyResetAtMs, topicId: undefined },
+          { replace: true },
+        );
         await ctx.post(renderCommandReply('cmdNewReset', ctx.replyLocale));
       },
       name: 'new',

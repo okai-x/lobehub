@@ -18,7 +18,7 @@ import { platformFromThreadId, platformRegistry, shouldPostProcessingMessage } f
 import { resolveUnsupportedMessageApis } from '../platforms/messageCapabilities';
 import { buildRecentChannelHistory } from '../recentChannelHistory';
 import { renderStart } from '../replyTemplate';
-import { resolveFiles } from './inbound';
+import { loadInboundConversationContext, resolveFiles } from './inbound';
 import { executeWithHooksLocalMode } from './localMode';
 import { executeWithHooksQueueMode } from './queueMode';
 import type {
@@ -170,16 +170,20 @@ export async function executeWithCallback(
     }
   }
 
-  // Per-conversation mode switch (`/mode agent|chat`). Read from thread
-  // state on every run so both fresh mentions and follow-ups honour it;
-  // best-effort — a transient state-store error falls back to the agent's
-  // configured default rather than blocking the reply.
-  let toolModeOverride: ThreadState['toolMode'];
+  // Per-conversation mode switch (`/mode agent|chat`) and `/new` reset floor.
+  // Read from thread state once per run; best-effort so a transient state-store
+  // error never blocks the reply, but fail closed on optional group context
+  // lookup so a transient error can never bypass a prior `/new` reset floor.
+  let threadState: ThreadState | null | undefined;
+  let threadStateReadFailed = false;
   try {
-    toolModeOverride = (await thread.state)?.toolMode;
+    threadState = await thread.state;
   } catch (error) {
-    log('executeWithCallback: failed to read thread state for toolMode: %O', error);
+    threadStateReadFailed = true;
+    log('executeWithCallback: failed to read thread state: %O', error);
   }
+  const toolModeOverride = threadState?.toolMode;
+  const historyResetAtMs = threadState?.historyResetAtMs;
 
   const queueMode = isQueueAgentRuntimeEnabled();
   const aiAgentService = new AiAgentService(deps.db, deps.userId, {
@@ -315,6 +319,36 @@ export async function executeWithCallback(
     ? buildBotSender(userMessage as any, botContext.platform)
     : undefined;
 
+  // Stateless trigger-bounded group context window (e.g. Lark/Feishu groups &
+  // topic threads). Kept strictly out of persisted `prompt` and injected via
+  // `ephemeralUserMessage` so Postgres history, UI bubbles, topic titles, and
+  // Agent Signals stay clean while both native and CLI agents see group context.
+  let ephemeralUserMessage: string | undefined;
+  const conversationContext = threadStateReadFailed
+    ? undefined
+    : await loadInboundConversationContext({
+        agentId,
+        client,
+        db: deps.db,
+        historyResetAtMs,
+        platformThreadId: botContext?.platformThreadId,
+        thread,
+        topicId,
+        userId: deps.userId,
+        userMessage,
+        workspaceId: deps.workspaceId,
+      });
+  if (conversationContext) {
+    if (!conversationContext.hasHistoryAccess && botPlatformContext) {
+      botPlatformContext.historyReadDenied = true;
+    } else if (conversationContext.promptXml) {
+      ephemeralUserMessage = `${conversationContext.promptXml}\n\n${prompt}`;
+      if (botPlatformContext) {
+        botPlatformContext.groupContextInjected = true;
+      }
+    }
+  }
+
   // Tell the agent it may stay silent; see `formatBotPlatformContext`.
   if (deferFeedback && botPlatformContext) {
     botPlatformContext.wakeKind = wakeKind;
@@ -384,6 +418,7 @@ export async function executeWithCallback(
       callbackUrl,
       channelContext,
       client,
+      ephemeralUserMessage,
       files,
       progressMessage,
       prompt,
@@ -407,6 +442,7 @@ export async function executeWithCallback(
     channelContext,
     client,
     displayToolCalls,
+    ephemeralUserMessage,
     files,
     gatewayConnectionId,
     progressMessage,

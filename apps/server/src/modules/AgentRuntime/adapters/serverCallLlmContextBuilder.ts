@@ -1,5 +1,6 @@
 import {
   type AgentState,
+  applyEphemeralUserMessage,
   type CallLLMPayload,
   type ContextBuildInput,
   selectEnableExpertise,
@@ -159,13 +160,14 @@ export const buildServerCallLlmContext = async ({
     capabilities,
     enableAgentMode,
     historyCount,
-    messagesForContext,
+    messagesForContext: rawMessagesForContext,
     modelDisplayName,
     modelKnowledgeCutoff,
     preserveThinkingForPayload,
     resolvedExtendParams,
     shouldReplayAssistantReasoning,
   } = contextHints;
+  const messagesForContext = applyEphemeralUserMessage(rawMessagesForContext, state);
 
   const agentId = state.origin?.agentId;
   const topicId = ctx.topicId ?? state.origin?.topicId;

@@ -108,8 +108,17 @@ export const formatMessageLines = (
         return `[attachment: ${attachment.name}${type}]`;
       });
       const body = [m.content, ...attachments].filter(Boolean).join(' ');
+      const authorTags = [
+        m.author?.id ? `authorId: ${JSON.stringify(m.author.id)}` : undefined,
+        m.author?.isSelf === true
+          ? 'role: self'
+          : m.author?.isBot === true
+            ? 'role: bot'
+            : undefined,
+      ].filter(Boolean);
+      const authorMeta = authorTags.length > 0 ? ` [${authorTags.join(', ')}]` : '';
 
-      return `[${m.timestamp}] [messageId: ${JSON.stringify(m.id)}] ${m.author.name}: ${body}`;
+      return `[${m.timestamp}] [messageId: ${JSON.stringify(m.id)}]${authorMeta} ${m.author.name}: ${body}`;
     })
     .join('\n');
 };

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { LarkApiClient } from './api';
+import { isLarkRosterPermissionError, LarkApiClient, LarkApiError, larkErrorCode } from './api';
+import { replyLarkMedia, replyLarkText, selectLarkThreadReplyTarget } from './threadReply';
 
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -249,5 +250,386 @@ describe('LarkApiClient sendMessage', () => {
     const [url, init] = fetchMock.mock.calls[1];
     expect(url).toBe('https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id');
     expect(JSON.parse(init.body).receive_id).toBe('ou_owner');
+  });
+});
+
+describe('LarkApiClient.listChatMembers & LarkApiError', () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('listChatMembers requests open_id member_id_type with pagination params', async () => {
+    fetchMock.mockResolvedValueOnce(tokenResponse()).mockResolvedValueOnce(
+      jsonResponse({
+        code: 0,
+        data: {
+          has_more: true,
+          items: [{ member_id: 'ou_kai', name: 'Kai' }],
+          page_token: 'p2',
+        },
+        msg: 'ok',
+      }),
+    );
+
+    const api = new LarkApiClient('cli_app', 'secret', 'feishu');
+    await expect(
+      api.listChatMembers('oc_group', { pageSize: 100, pageToken: 'p1' }),
+    ).resolves.toEqual({
+      hasMore: true,
+      items: [{ member_id: 'ou_kai', name: 'Kai' }],
+      pageToken: 'p2',
+    });
+
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      'https://open.feishu.cn/open-apis/im/v1/chats/oc_group/members?member_id_type=open_id&page_size=100&page_token=p1',
+    );
+  });
+
+  it('throws LarkApiError with code, httpStatus, and permissionViolations on business & HTTP errors', async () => {
+    fetchMock
+      .mockResolvedValueOnce(tokenResponse())
+      .mockResolvedValueOnce(
+        jsonResponse({
+          code: 99_991_672,
+          error: {
+            permission_violations: [{ subject: 'im:chat:readonly', type: 'scope' }],
+          },
+          msg: 'Access denied',
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ code: 41_050, msg: 'no user authority error' }, 400));
+
+    const api = new LarkApiClient('cli_app', 'secret', 'feishu');
+
+    const permErr = await api.listChatMembers('oc_group').catch((e) => e);
+    expect(permErr).toBeInstanceOf(LarkApiError);
+    expect(permErr.code).toBe(99_991_672);
+    expect(permErr.httpStatus).toBe(200);
+    expect(permErr.permissionViolations).toEqual(['im:chat:readonly']);
+    expect(larkErrorCode(permErr)).toBe(99_991_672);
+
+    const scopeErr = await api.getUserInfo('ou_ext').catch((e) => e);
+    expect(scopeErr).toBeInstanceOf(LarkApiError);
+    expect(scopeErr.code).toBe(41_050);
+    expect(scopeErr.httpStatus).toBe(400);
+    expect(larkErrorCode(scopeErr)).toBe(41_050);
+
+    // Must never misread digits inside an open_id as an error code
+    expect(
+      larkErrorCode(
+        new Error('Lark API GET /contact/v3/users/ou_41050?user_id_type=open_id failed: 500 boom'),
+      ),
+    ).toBeUndefined();
+  });
+
+  it('classifies 230027, 232033, 99991672 and permission payloads via isLarkRosterPermissionError', () => {
+    expect(
+      isLarkRosterPermissionError(
+        new LarkApiError('232033 external chat denied', { code: 232_033, httpStatus: 403 }),
+      ),
+    ).toBe(true);
+    expect(
+      isLarkRosterPermissionError(
+        new LarkApiError('230027 forbidden', { code: 230_027, httpStatus: 403 }),
+      ),
+    ).toBe(true);
+    expect(
+      isLarkRosterPermissionError(
+        new LarkApiError('99991672 scope missing', { code: 99_991_672, httpStatus: 403 }),
+      ),
+    ).toBe(true);
+    expect(isLarkRosterPermissionError(new Error('Lark API failed: 232033 no auth'))).toBe(true);
+    expect(
+      isLarkRosterPermissionError(
+        new LarkApiError('scope missing', {
+          httpStatus: 403,
+          permissionViolations: ['im:chat:readonly'],
+        }),
+      ),
+    ).toBe(true);
+    expect(isLarkRosterPermissionError(new LarkApiError('500 internal', { httpStatus: 500 }))).toBe(
+      false,
+    );
+    expect(isLarkRosterPermissionError(new Error('ETIMEDOUT'))).toBe(false);
+  });
+});
+
+describe('LarkApiClient thread container & reply_in_thread', () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('listMessages omits start_time and end_time when containerIdType is thread', async () => {
+    fetchMock.mockResolvedValueOnce(tokenResponse()).mockResolvedValueOnce(
+      jsonResponse({
+        code: 0,
+        data: { has_more: false, items: [{ message_id: 'om_1' }] },
+        msg: 'ok',
+      }),
+    );
+
+    const api = new LarkApiClient('cli_app', 'secret', 'feishu');
+    const result = await api.listMessages('omt_thread_1', {
+      containerIdType: 'thread',
+      endTime: '1700009999',
+      pageSize: 20,
+      sortType: 'ByCreateTimeDesc',
+      startTime: '1700000000',
+    });
+
+    expect(result.items).toHaveLength(1);
+    const url = new URL(fetchMock.mock.calls[1][0]);
+    expect(url.pathname).toBe('/open-apis/im/v1/messages');
+    expect(url.searchParams.get('container_id_type')).toBe('thread');
+    expect(url.searchParams.get('container_id')).toBe('omt_thread_1');
+    expect(url.searchParams.get('page_size')).toBe('20');
+    expect(url.searchParams.get('sort_type')).toBe('ByCreateTimeDesc');
+    expect(url.searchParams.get('start_time')).toBeNull();
+    expect(url.searchParams.get('end_time')).toBeNull();
+  });
+
+  it('listMessages keeps start_time and end_time for default chat container', async () => {
+    fetchMock.mockResolvedValueOnce(tokenResponse()).mockResolvedValueOnce(
+      jsonResponse({
+        code: 0,
+        data: { has_more: false, items: [] },
+        msg: 'ok',
+      }),
+    );
+
+    const api = new LarkApiClient('cli_app', 'secret', 'lark');
+    await api.listMessages('oc_chat_1', {
+      endTime: '1700009999',
+      startTime: '1700000000',
+    });
+
+    const url = new URL(fetchMock.mock.calls[1][0]);
+    expect(url.searchParams.get('container_id_type')).toBe('chat');
+    expect(url.searchParams.get('container_id')).toBe('oc_chat_1');
+    expect(url.searchParams.get('start_time')).toBe('1700000000');
+    expect(url.searchParams.get('end_time')).toBe('1700009999');
+  });
+
+  it('replyMessage includes reply_in_thread: true only when requested', async () => {
+    fetchMock
+      .mockResolvedValueOnce(tokenResponse())
+      .mockResolvedValueOnce(jsonResponse({ code: 0, data: { message_id: 'om_r1' }, msg: 'ok' }))
+      .mockResolvedValueOnce(jsonResponse({ code: 0, data: { message_id: 'om_r2' }, msg: 'ok' }));
+
+    const api = new LarkApiClient('cli_app', 'secret', 'feishu');
+    await api.replyMessage('om_target_1', 'in thread', { replyInThread: true });
+    await api.replyMessage('om_target_2', 'flat quote');
+
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      'https://open.feishu.cn/open-apis/im/v1/messages/om_target_1/reply',
+    );
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+      content: JSON.stringify({ text: 'in thread' }),
+      msg_type: 'text',
+      reply_in_thread: true,
+    });
+
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toEqual({
+      content: JSON.stringify({ text: 'flat quote' }),
+      msg_type: 'text',
+    });
+  });
+
+  it('replyMessageWithMsgType posts media replies with optional reply_in_thread', async () => {
+    fetchMock.mockResolvedValueOnce(tokenResponse()).mockResolvedValueOnce(
+      jsonResponse({
+        code: 0,
+        data: { message_id: 'om_img_reply' },
+        msg: 'ok',
+      }),
+    );
+
+    const api = new LarkApiClient('cli_app', 'secret', 'feishu');
+    const res = await api.replyMessageWithMsgType(
+      'om_root_1',
+      'image',
+      JSON.stringify({ image_key: 'img_123' }),
+      { replyInThread: true },
+    );
+
+    expect(res.messageId).toBe('om_img_reply');
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      'https://open.feishu.cn/open-apis/im/v1/messages/om_root_1/reply',
+    );
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+      content: JSON.stringify({ image_key: 'img_123' }),
+      msg_type: 'image',
+      reply_in_thread: true,
+    });
+  });
+
+  it('retries against fallback rootMessageId when primary target returns 230110', async () => {
+    const recalledErr = new LarkApiError('Lark API POST /reply failed: 230110 recalled', {
+      code: 230_110,
+      httpStatus: 400,
+    });
+    expect(larkErrorCode(recalledErr)).toBe(230_110);
+    expect(larkErrorCode(new Error('message recalled 230110'))).toBe(230_110);
+
+    const target = selectLarkThreadReplyTarget({
+      rootMessageId: 'om_root',
+      threadId: 'omt_1',
+      triggerMessageId: 'om_trigger',
+    })!;
+    expect(target).toEqual({
+      fallbackMessageId: 'om_root',
+      messageId: 'om_trigger',
+      replyInThread: true,
+      threadId: 'omt_1',
+    });
+
+    const replyMessage = vi
+      .fn()
+      .mockRejectedValueOnce(recalledErr)
+      .mockResolvedValueOnce({ messageId: 'om_ok', raw: {} });
+    const textResult = await replyLarkText({ replyMessage }, target, 'hello');
+    expect(textResult.messageId).toBe('om_ok');
+    expect(replyMessage).toHaveBeenNthCalledWith(1, 'om_trigger', 'hello', { replyInThread: true });
+    expect(replyMessage).toHaveBeenNthCalledWith(2, 'om_root', 'hello', { replyInThread: true });
+
+    const replyMessageWithMsgType = vi
+      .fn()
+      .mockRejectedValueOnce(recalledErr)
+      .mockResolvedValueOnce({ messageId: 'om_media_ok', raw: {} });
+    const mediaResult = await replyLarkMedia(
+      { replyMessageWithMsgType },
+      target,
+      'file',
+      JSON.stringify({ file_key: 'f_1' }),
+    );
+    expect(mediaResult.messageId).toBe('om_media_ok');
+    expect(replyMessageWithMsgType).toHaveBeenNthCalledWith(
+      1,
+      'om_trigger',
+      'file',
+      JSON.stringify({ file_key: 'f_1' }),
+      { replyInThread: true },
+    );
+    expect(replyMessageWithMsgType).toHaveBeenNthCalledWith(
+      2,
+      'om_root',
+      'file',
+      JSON.stringify({ file_key: 'f_1' }),
+      { replyInThread: true },
+    );
+  });
+
+  it('resolves a live message via listMessages for rootless omt_xxx targets or when all known targets are recalled', async () => {
+    const rootless = selectLarkThreadReplyTarget({ threadId: 'omt_1' })!;
+    expect(rootless).toEqual({
+      fallbackMessageId: undefined,
+      messageId: undefined,
+      replyInThread: true,
+      threadId: 'omt_1',
+    });
+
+    const listMessages = vi.fn().mockResolvedValue({
+      hasMore: false,
+      items: [
+        { deleted: true, message_id: 'om_deleted' },
+        { deleted: false, message_id: 'om_live' },
+      ],
+    });
+    const replyMessage = vi.fn().mockResolvedValue({ messageId: 'om_sent', raw: {} });
+
+    const res = await replyLarkText({ listMessages, replyMessage }, rootless, 'hello');
+    expect(res.messageId).toBe('om_sent');
+    expect(listMessages).toHaveBeenCalledWith('omt_1', {
+      containerIdType: 'thread',
+      pageSize: 20,
+      sortType: 'ByCreateTimeDesc',
+    });
+    expect(replyMessage).toHaveBeenCalledWith('om_live', 'hello', { replyInThread: true });
+  });
+
+  it('paginates listMessages up to 3 pages of 20 to find a non-deleted anchor and chains upstream errors', async () => {
+    const rootless = selectLarkThreadReplyTarget({ threadId: 'omt_paged' })!;
+    const listMessages = vi
+      .fn()
+      .mockResolvedValueOnce({
+        hasMore: true,
+        items: [{ deleted: true, message_id: 'om_del_1' }],
+        pageToken: 'tok_2',
+      })
+      .mockResolvedValueOnce({
+        hasMore: false,
+        items: [{ deleted: false, message_id: 'om_live_p2' }],
+      });
+    const replyMessage = vi.fn().mockResolvedValue({ messageId: 'om_sent_p2', raw: {} });
+
+    const res = await replyLarkText({ listMessages, replyMessage }, rootless, 'hello');
+    expect(res.messageId).toBe('om_sent_p2');
+    expect(listMessages).toHaveBeenNthCalledWith(1, 'omt_paged', {
+      containerIdType: 'thread',
+      pageSize: 20,
+      sortType: 'ByCreateTimeDesc',
+    });
+    expect(listMessages).toHaveBeenNthCalledWith(2, 'omt_paged', {
+      containerIdType: 'thread',
+      pageSize: 20,
+      pageToken: 'tok_2',
+      sortType: 'ByCreateTimeDesc',
+    });
+    expect(replyMessage).toHaveBeenCalledWith('om_live_p2', 'hello', { replyInThread: true });
+
+    const upstreamErr = new LarkApiError('Lark API GET /im/v1/messages failed: 230027 denied', {
+      code: 230_027,
+      httpStatus: 403,
+    });
+    const failingList = vi.fn().mockRejectedValueOnce(upstreamErr);
+    const err = await replyLarkText({ listMessages: failingList, replyMessage }, rootless, 'hi')
+      .then(() => undefined)
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toContain('Failed to resolve active reply target in Lark thread omt_paged');
+    expect(err.message).toContain('230027');
+    expect(err.cause).toBe(upstreamErr);
+  });
+
+  it('throws an explicit error when a rootless omt_xxx thread has no non-deleted messages', async () => {
+    const rootless = selectLarkThreadReplyTarget({ threadId: 'omt_empty' })!;
+    const listMessages = vi.fn().mockResolvedValue({
+      hasMore: false,
+      items: [{ deleted: true, message_id: 'om_deleted' }],
+    });
+    const replyMessage = vi.fn();
+
+    await expect(replyLarkText({ listMessages, replyMessage }, rootless, 'hello')).rejects.toThrow(
+      'Cannot post to Lark thread omt_empty: no active reply target message found',
+    );
+    expect(replyMessage).not.toHaveBeenCalled();
+  });
+
+  it('does not retry non-230110 errors on replyLarkText', async () => {
+    const replyMessage = vi
+      .fn()
+      .mockRejectedValueOnce(new LarkApiError('rate limit', { code: 99_991_400, httpStatus: 429 }));
+    const target = selectLarkThreadReplyTarget({
+      rootMessageId: 'om_root',
+      threadId: 'omt_1',
+      triggerMessageId: 'om_trigger',
+    })!;
+
+    await expect(replyLarkText({ replyMessage }, target, 'hello')).rejects.toThrow('rate limit');
+    expect(replyMessage).toHaveBeenCalledTimes(1);
   });
 });

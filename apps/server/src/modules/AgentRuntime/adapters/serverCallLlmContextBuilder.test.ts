@@ -561,4 +561,33 @@ describe('buildServerCallLlmContext - cloud-sandbox prompt blocks stay on the sn
     expect(engineInput().additionalContexts).toBeUndefined();
     expect(engineInput().sandboxChanges).toBeUndefined();
   });
+
+  it('overlays state.ephemeralUserMessage onto the persisted sourceMessageId once without duplicating user messages', async () => {
+    const ephemeral =
+      '<group_conversation_context boundary="112233445566">\nctx\n</group_conversation_context boundary="112233445566">\n\nclean prompt';
+    withMessages([
+      { content: 'prior turn', createdAt: at(0), id: 'u1', role: 'user' },
+      { content: 'prior reply', createdAt: at(1), id: 'a1', role: 'assistant' },
+      { content: 'clean prompt', createdAt: at(2), id: 'u2', role: 'user' },
+    ]);
+
+    await build(createCtx(), {
+      ephemeralUserMessage: ephemeral,
+      origin: {
+        agentId: 'agent-1',
+        sourceMessageId: 'u2',
+        topicId: 'topic-1',
+      },
+    });
+
+    const sentMessages = engineInput().messages as Array<{
+      content: string;
+      id: string;
+      role: string;
+    }>;
+    const users = sentMessages.filter((m) => m.role === 'user');
+    expect(users).toHaveLength(2);
+    expect(users[0]).toEqual(expect.objectContaining({ content: 'prior turn', id: 'u1' }));
+    expect(users[1]).toEqual(expect.objectContaining({ content: ephemeral, id: 'u2' }));
+  });
 });

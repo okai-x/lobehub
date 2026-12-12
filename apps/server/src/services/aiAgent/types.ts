@@ -62,6 +62,8 @@ export interface ExecRunContext {
   /** Tri-state disabled plugin identifiers; mirrored on `world.disabledPluginIds`. */
   disabledPluginIds: string[];
   discordContext?: InternalExecAgentParams['discordContext'];
+  /** Per-turn ephemeral user prompt presented to the LLM/CLI instead of persisted `prompt`. */
+  ephemeralUserMessage?: InternalExecAgentParams['ephemeralUserMessage'];
   /** Effective model for this run (topic-pinned model already applied). */
   model: string;
   parentMessageId?: string;
@@ -186,11 +188,19 @@ export interface InternalExecAgentParams extends ExecAgentParams {
   /** Discord context for injecting channel/guild info into agent system message */
   discordContext?: any;
   /**
-   * Inject a user-role message into the LLM context for this turn WITHOUT
-   * persisting it (no DB row, no Agent Signal). Used for ephemeral orchestration
-   * instructions — e.g. a group supervisor's `<speaker>` instruction to a member —
-   * so it drives the member's response without polluting the group conversation.
-   * Requires `suppressUserMessage` (the turn runs off existing history).
+   * Present an ephemeral user-role prompt to the model/CLI for this turn WITHOUT
+   * persisting it to Postgres `messages.content`, UI snapshots, topic titles,
+   * Agent Signals, or client SSE/Gateway events:
+   * - Native `AgentRuntime` with `suppressUserMessage`: drives the turn off
+   *   existing history with no DB user row.
+   * - Native `AgentRuntime` without `suppressUserMessage`: persists clean
+   *   `prompt` while presenting `ephemeralUserMessage` to the LLM across all
+   *   steps of this operation only (strictly operation-ephemeral).
+   * - Heterogeneous CLI harnesses (`claude-code --resume`, `codex exec resume`):
+   *   LobeHub Postgres `messages`, UI snapshots, topic titles, and Signals stay
+   *   clean, while external stateful CLI providers retain prior turn inputs in
+   *   their own resumed session file; `prepareHeteroRun` pairs bot turns with
+   *   `CLI_BOT_GROUP_CONTEXT_INSTRUCTIONS` marking the latest snapshot authoritative.
    */
   ephemeralUserMessage?: string;
   /** Eval context for injecting environment prompts into system message */

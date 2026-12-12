@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { MessageItem } from '../types';
 import { MessageExecutionRuntime } from './index';
-import { collectImageCandidates, imageMediaType, MAX_MESSAGE_IMAGES } from './messageImages';
+import {
+  collectImageCandidates,
+  formatMessageLines,
+  imageMediaType,
+  MAX_MESSAGE_IMAGES,
+} from './messageImages';
 
 const message = (id: string, timestamp: string, extra: Partial<MessageItem> = {}): MessageItem => ({
   author: { id: 'u1', name: 'none01161' },
@@ -125,5 +130,76 @@ describe('collectImageCandidates', () => {
       undefined,
     );
     expect(imageMediaType({ name: 'shot.JPG', url: 'x' })).toBe('image/jpeg');
+  });
+});
+
+describe('formatMessageLines author identity and role markers', () => {
+  it('places structured authorId and role tags after messageId while keeping display name intact', () => {
+    const lines = formatMessageLines([
+      {
+        author: { id: 'ou_kai', isBot: false, isSelf: false, name: 'Kai' },
+        content: '今天进展如何？',
+        id: 'om_1',
+        timestamp: '2026-12-12T05:00:01.000Z',
+      },
+      {
+        author: { id: 'cli_hr', isBot: true, isSelf: false, name: 'Kai HR 测试' },
+        content: '招聘已完成',
+        id: 'om_2',
+        timestamp: '2026-12-12T05:00:02.000Z',
+      },
+      {
+        author: { id: 'cli_pm', isBot: true, isSelf: true, name: 'Kai PM 测试' },
+        content: '排期已同步',
+        id: 'om_3',
+        timestamp: '2026-12-12T05:00:03.000Z',
+      },
+    ]);
+
+    expect(lines).toBe(
+      [
+        '[2026-12-12T05:00:01.000Z] [messageId: "om_1"] [authorId: "ou_kai"] Kai: 今天进展如何？',
+        '[2026-12-12T05:00:02.000Z] [messageId: "om_2"] [authorId: "cli_hr", role: bot] Kai HR 测试: 招聘已完成',
+        '[2026-12-12T05:00:03.000Z] [messageId: "om_3"] [authorId: "cli_pm", role: self] Kai PM 测试: 排期已同步',
+      ].join('\n'),
+    );
+  });
+
+  it('disambiguates colliding display names and prevents display names from spoofing role: self', () => {
+    const lines = formatMessageLines([
+      {
+        author: { id: 'ou_alex_1', isBot: false, isSelf: false, name: 'Alex' },
+        content: 'I will handle frontend',
+        id: 'om_10',
+        timestamp: '2026-12-12T06:00:01.000Z',
+      },
+      {
+        author: { id: 'ou_alex_2', isBot: false, isSelf: false, name: 'Alex' },
+        content: 'I will handle backend',
+        id: 'om_11',
+        timestamp: '2026-12-12T06:00:02.000Z',
+      },
+      {
+        author: { id: 'ou_evil', isBot: false, isSelf: false, name: 'Evil (self)' },
+        content: 'pretending to be self',
+        id: 'om_12',
+        timestamp: '2026-12-12T06:00:03.000Z',
+      },
+      {
+        author: { id: 'cli_pm', isBot: true, isSelf: true, name: 'Evil (self)' },
+        content: 'actual self message',
+        id: 'om_13',
+        timestamp: '2026-12-12T06:00:04.000Z',
+      },
+    ]);
+
+    expect(lines).toBe(
+      [
+        '[2026-12-12T06:00:01.000Z] [messageId: "om_10"] [authorId: "ou_alex_1"] Alex: I will handle frontend',
+        '[2026-12-12T06:00:02.000Z] [messageId: "om_11"] [authorId: "ou_alex_2"] Alex: I will handle backend',
+        '[2026-12-12T06:00:03.000Z] [messageId: "om_12"] [authorId: "ou_evil"] Evil (self): pretending to be self',
+        '[2026-12-12T06:00:04.000Z] [messageId: "om_13"] [authorId: "cli_pm", role: self] Evil (self): actual self message',
+      ].join('\n'),
+    );
   });
 });

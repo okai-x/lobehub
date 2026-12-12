@@ -75,6 +75,12 @@ describe('LarkAdapter', () => {
     });
     // Mock API methods to avoid real network calls
     vi.spyOn((adapter as any).api, 'getTenantAccessToken').mockResolvedValue('mock_token');
+    vi.spyOn((adapter as any).api, 'getBotInfo').mockResolvedValue(undefined);
+    vi.spyOn((adapter as any).api, 'getUserInfo').mockResolvedValue(null);
+    vi.spyOn((adapter as any).api, 'listChatMembers').mockResolvedValue({
+      hasMore: false,
+      items: [],
+    });
     adapter.initialize(mockChat as any);
   });
 
@@ -82,12 +88,10 @@ describe('LarkAdapter', () => {
     vi.restoreAllMocks();
   });
 
-  // ---------- constructor & initialize ----------
-
   describe('constructor', () => {
-    it('should default userName to "lark-bot"', () => {
+    it('should default userName to synthetic per-app handle', () => {
       const a = new LarkAdapter({ appId: 'a', appSecret: 's' });
-      expect(a.userName).toBe('lark-bot');
+      expect(a.userName).toBe('lobehub-lark-a');
     });
 
     it('should use custom userName if provided', () => {
@@ -267,7 +271,7 @@ describe('LarkAdapter', () => {
       expect(res.status).toBe(200);
       expect(mockChat.processMessage).toHaveBeenCalledTimes(1);
       const message = await mockChat.processMessage.mock.calls[0][2]();
-      expect(message.text).toBe('@TestBot 看这张图[image]');
+      expect(message.text).toBe('看这张图[image]');
       expect(message.isMention).toBe(true);
       expect(message.attachments).toEqual([
         {
@@ -411,16 +415,6 @@ describe('LarkAdapter', () => {
       expect(mockChat.processMessage).not.toHaveBeenCalled();
     });
   });
-
-  // ---------- parseRawEvent metadata-only attachments (webhook path) ----------
-  //
-  // The inbound parse path is metadata-only — it does NOT call the Lark
-  // resource API. Eager downloading was removed because the chat-sdk's
-  // `Message.toJSON` strips both `att.buffer` AND `att.fetchData` whenever
-  // the message is enqueued, making any pre-downloaded buffer or lazy
-  // closure pure waste. Server-side `Feishu*Client.extractFiles` is now the
-  // sole download path; it walks `message.raw` on demand via the standalone
-  // `downloadMediaFromRawMessage` helper (separately tested below).
 
   describe('parseRawEvent metadata-only attachments', () => {
     it('should produce metadata-only image attachment without calling the API', async () => {
@@ -624,12 +618,12 @@ describe('LarkAdapter', () => {
       expect(message.attachments).toEqual([]);
     });
 
-    it('should strip @mentions from text', () => {
+    it('should expand @_all and preserve unmapped @_user_N placeholders neutrally', () => {
       const raw = makeLarkMessage({
         content: JSON.stringify({ text: '@_user_1 hello @_all' }),
       });
       const message = adapter.parseMessage(raw);
-      expect(message.text).toBe('hello');
+      expect(message.text).toBe('@_user_1 hello @all');
     });
 
     it('should flatten a post body into text with its links', () => {

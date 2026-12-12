@@ -42,6 +42,7 @@ export class MessageModel {
   listToolStatesByOperationId: MessageLookupQueries['listToolStatesByOperationId'];
   listLatestTurnAssistantContents: MessageLookupQueries['listLatestTurnAssistantContents'];
   getThreadParentMessages: MessageLookupQueries['getThreadParentMessages'];
+  findBotTopicContextBounds: MessageLookupQueries['findBotTopicContextBounds'];
   findMessageQueriesById: MessageLookupQueries['findMessageQueriesById'];
   queryBySessionId: MessageLookupQueries['queryBySessionId'];
   queryByKeyword: MessageLookupQueries['queryByKeyword'];
@@ -81,6 +82,7 @@ export class MessageModel {
   createMessageQuery: MessageWriteMutations['createMessageQuery'];
   update: MessageWriteMutations['update'];
   updateMetadata: MessageWriteMutations['updateMetadata'];
+  recordDeliveredBotMessageIds: MessageWriteMutations['recordDeliveredBotMessageIds'];
   updateStreamedContent: MessageWriteMutations['updateStreamedContent'];
 
   updatePluginState: MessagePluginStore['updatePluginState'];
@@ -170,6 +172,7 @@ export class MessageModel {
     this.listToolStatesByOperationId = lookups.listToolStatesByOperationId;
     this.listLatestTurnAssistantContents = lookups.listLatestTurnAssistantContents;
     this.getThreadParentMessages = lookups.getThreadParentMessages;
+    this.findBotTopicContextBounds = lookups.findBotTopicContextBounds;
     this.findMessageQueriesById = lookups.findMessageQueriesById;
     this.queryBySessionId = lookups.queryBySessionId;
     this.queryByKeyword = lookups.queryByKeyword;
@@ -204,6 +207,7 @@ export class MessageModel {
     this.createMessageQuery = writes.createMessageQuery;
     this.update = writes.update;
     this.updateMetadata = writes.updateMetadata;
+    this.recordDeliveredBotMessageIds = writes.recordDeliveredBotMessageIds;
     this.updateStreamedContent = writes.updateStreamedContent;
     this.updatePluginState = plugins.updatePluginState;
     this.updateMessagePlugin = plugins.updateMessagePlugin;
