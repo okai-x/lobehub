@@ -1,4 +1,5 @@
 import { type AgentStreamEventType } from '@lobechat/agent-gateway-client';
+import { stripEphemeralAgentState } from '@lobechat/agent-runtime';
 import { type ChatToolPayload } from '@lobechat/types';
 import { isRecord } from '@lobechat/utils/object';
 import debug from 'debug';
@@ -67,6 +68,7 @@ const stripStateForStream = <T extends Record<string, any>>(
   state: T | undefined,
 ): T | undefined => {
   if (!state) return state;
+  const scrubbed = stripEphemeralAgentState(state)!;
   const {
     expertise: _expertise,
     messages: _messages,
@@ -76,7 +78,7 @@ const stripStateForStream = <T extends Record<string, any>>(
     tools: _tools,
     world,
     ...rest
-  } = state;
+  } = scrubbed;
   // `world` had to be destructured to reach its expertise snapshot, so it must be
   // put back: everything else on it (agent, group, channel …) has to survive.
   if (!world || typeof world !== 'object') return rest as T;
@@ -118,9 +120,13 @@ export const stripFinalStateInEventData = (data: unknown, eventType?: unknown): 
     const { uiMessages: _uiMessages, ...rest } = record;
     return rest;
   }
-  const finalState = record.finalState;
-  if (!finalState || typeof finalState !== 'object') return data;
-  return { ...record, finalState: stripStateForStream(finalState as Record<string, any>) };
+  const sanitizedRecord = stripEphemeralAgentState(record) ?? record;
+  const finalState = sanitizedRecord.finalState;
+  if (!finalState || typeof finalState !== 'object') return sanitizedRecord;
+  return {
+    ...sanitizedRecord,
+    finalState: stripStateForStream(finalState as Record<string, any>),
+  };
 };
 
 /**

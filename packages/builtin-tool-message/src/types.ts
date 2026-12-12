@@ -295,7 +295,7 @@ export interface MessageItemAttachment {
 
 export interface MessageItem {
   attachments?: MessageItemAttachment[];
-  author: { id: string; name: string };
+  author: { id: string; isBot?: boolean; isSelf?: boolean; name: string };
   content: string;
   id: string;
   replyTo?: string;

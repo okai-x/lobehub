@@ -1,5 +1,6 @@
 import type { Chat, Message } from 'chat';
 
+import type { LobeChatDatabase } from '@/database/type';
 import type { AttachmentSource } from '@/server/services/aiAgent/ingestAttachment';
 
 // ============================================================================
@@ -14,6 +15,39 @@ import type { AttachmentSource } from '@/server/services/aiAgent/ingestAttachmen
 export interface ExtractFilesResult {
   files?: AttachmentSource[];
   warnings?: string[];
+}
+
+/**
+ * Parameters passed to `PlatformClient.fetchConversationContext` to load a
+ * stateless, trigger-bounded window of recent conversation messages.
+ */
+export interface InboundConversationContextParams {
+  afterTimestampMs?: number;
+  callerAgentId?: string;
+  callerAgentVisibility?: 'private' | 'public' | null;
+  currentAgentName?: string;
+  db?: LobeChatDatabase;
+  excludedMessageIds: ReadonlySet<string>;
+  limit?: number;
+  platformThreadId: string;
+  /** Optional caller-owned deadline signal covering the full context lookup. */
+  signal?: AbortSignal;
+  upToTimestampMs: number;
+  userId?: string;
+  workspaceId?: string | null;
+}
+
+/**
+ * Result of `PlatformClient.fetchConversationContext`.
+ *
+ * `hasHistoryAccess === false` signals that the platform denied history reads
+ * for this app or container (e.g. Lark `230027` / `230073` / `99991672`) so
+ * the bridge can suppress the "use `readMessages` IMMEDIATELY" prompt without
+ * triggering cross-topic `<recent_topics>` fallback.
+ */
+export interface InboundConversationContextResult {
+  hasHistoryAccess: boolean;
+  promptXml?: string;
 }
 
 // --------------- Connection Mode ---------------
@@ -200,6 +234,15 @@ export const messengerContentText = (input: MessengerContent): string =>
 // --------------- Platform Messenger ---------------
 
 /**
+ * Optional delivery receipt returned by `PlatformMessenger.createMessage` /
+ * `editMessage` carrying the platform message ID(s) created or updated.
+ */
+export interface PlatformMessengerDeliveryResult {
+  messageId?: string;
+  messageIds?: string[];
+}
+
+/**
  * LobeHub-specific outbound capabilities used by callback and bridge services.
  */
 export interface PlatformMessenger {
@@ -208,8 +251,16 @@ export interface PlatformMessenger {
    * can omit this). Callers must no-op on platforms that don't implement it.
    */
   addReaction?: (messageId: string, emoji: string) => Promise<void>;
-  createMessage: (content: MessengerContent) => Promise<void>;
-  editMessage: (messageId: string, content: MessengerContent) => Promise<void>;
+  createMessage: (content: MessengerContent) => Promise<PlatformMessengerDeliveryResult | void>;
+  /**
+   * Delete a message previously sent by the bot (optional — used for best-effort
+   * placeholder cleanup when `editMessage` fails and `createMessage` fallback succeeds).
+   */
+  deleteMessage?: (messageId: string) => Promise<void>;
+  editMessage: (
+    messageId: string,
+    content: MessengerContent,
+  ) => Promise<PlatformMessengerDeliveryResult | void>;
   removeReaction: (messageId: string, emoji: string) => Promise<void>;
   /**
    * Transition the bot's reaction on a message from `prevEmoji` to
@@ -386,6 +437,16 @@ export interface PlatformClient {
   extraGroupAllowlistChannels?: (platformThreadId: string) => string[];
 
   /**
+   * Fetch a stateless, trigger-bounded sliding window of recent messages in
+   * this conversation to inject ephemerally into the current turn's context.
+   *
+   * Optional — platforms that do not pre-inject group history omit this method.
+   */
+  fetchConversationContext?: (
+    params: InboundConversationContextParams,
+  ) => Promise<InboundConversationContextResult>;
+
+  /**
    * Transform outbound Markdown content into a format the platform can render.
    * Called before `formatReply` and `splitMessage`.
    *
@@ -415,7 +476,10 @@ export interface PlatformClient {
   getBotNames?: (platformThreadId?: string) => Promise<string[]>;
 
   /** Get a messenger for a specific thread (outbound messaging). */
-  getMessenger: (platformThreadId: string) => PlatformMessenger;
+  getMessenger: (
+    platformThreadId: string,
+    options?: { triggerMessageId?: string },
+  ) => PlatformMessenger;
 
   /**
    * Where the reply to `message` can go, when it sits at the top level of a channel that has
@@ -555,10 +619,13 @@ export interface BotPlatformRedisClient {
 }
 
 export interface BotPlatformRuntimeContext {
+  agentId?: string;
   appUrl?: string;
+  db?: LobeChatDatabase;
   redisClient?: BotPlatformRedisClient;
   registerByToken?: (token: string) => void;
   userId?: string;
+  workspaceId?: string | null;
 }
 
 // --------------- Validation ---------------

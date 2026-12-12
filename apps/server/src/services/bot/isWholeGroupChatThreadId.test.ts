@@ -17,6 +17,13 @@ describe('isWholeGroupChatThreadId', () => {
     expect(isWholeGroupChatThreadId('lark:oc_legacy')).toBe(false);
   });
 
+  it('treats Feishu/Lark topic threads as bounded sub-conversations, not whole-group chats', () => {
+    expect(isWholeGroupChatThreadId('feishu:group:oc_citic_sentry:thread:omt_1:om_root')).toBe(
+      false,
+    );
+    expect(isWholeGroupChatThreadId('lark:group:oc_xxx:thread:omt_1')).toBe(false);
+  });
+
   it('leaves other platforms alone', () => {
     expect(isWholeGroupChatThreadId('discord:guild-1:channel-1:thread-1')).toBe(false);
     expect(isWholeGroupChatThreadId('slack:C_GENERAL:1715000000.000100')).toBe(false);

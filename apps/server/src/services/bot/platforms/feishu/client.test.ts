@@ -56,6 +56,7 @@ vi.mock('./gateway', () => ({
 }));
 
 const { FeishuClientFactory, classifyLarkAuthError } = await import('./client');
+const { clearFeishuIdentityCaches } = await import('./identityDirectory');
 
 describe('Feishu reply opening', () => {
   it.each([
@@ -375,6 +376,7 @@ describe('FeishuWebhookClient.extractFiles — quoted (parent) message', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    clearFeishuIdentityCaches();
     mockDownloadMediaFromRawMessage.mockReset();
     mockGetMessage.mockReset();
     mockGetUserInfo.mockReset();
@@ -523,6 +525,166 @@ describe('FeishuWebhookClient.extractFiles — quoted (parent) message', () => {
     expect(mockDownloadMediaFromRawMessage).toHaveBeenCalledTimes(1);
     expect(result).toBeUndefined();
     expect((raw as any).referenced_message).toBeUndefined();
+  });
+
+  it('expands @_user_N mentions and renders explicit media markers on quoted parent messages', async () => {
+    mockGetMessage.mockResolvedValueOnce({
+      items: [
+        {
+          body: {
+            content: JSON.stringify({ text: '@_user_1 和 @_user_10 请确认 @_all' }),
+          },
+          chat_id: 'oc_test',
+          create_time: '1699999990000',
+          mentions: [
+            { id: 'ou_alice', id_type: 'open_id', key: '@_user_1', name: 'Alice' },
+            { id: 'ou_kai', id_type: 'open_id', key: '@_user_10', name: 'Kai' },
+          ],
+          message_id: 'om_parent',
+          msg_type: 'text',
+          sender: { id: 'cli_test_app', id_type: 'app_id', sender_type: 'app' },
+        },
+      ],
+    });
+    mockDownloadMediaFromRawMessage.mockResolvedValue([]);
+
+    const client = createClient();
+    const raw = replyRaw();
+    await client.extractFiles!(makeMessage(raw));
+
+    expect((raw as any).referenced_message).toEqual({
+      author: { username: 'Bot' },
+      content: '@Alice 和 @Kai 请确认 @all',
+    });
+  });
+
+  it('prevents a public bot quoting an owner private sibling bot from disclosing its internal name, while allowing a private sibling caller', async () => {
+    const { agentBotProviders, agents, users, workspaces } =
+      await import('@lobechat/database/schemas');
+    const { getTestDB } = await import('@lobechat/database/test-utils');
+    const db = await getTestDB();
+
+    const ownerId = 'feishu-quote-owner';
+    const wsId = 'feishu-quote-ws';
+    await db.delete(users);
+    await db.insert(users).values([{ id: ownerId }]);
+    await db
+      .insert(workspaces)
+      .values([{ id: wsId, name: 'Quote WS', primaryOwnerId: ownerId, slug: 'quote-ws' }]);
+    await db.insert(agents).values([
+      {
+        id: 'agt_quote_public',
+        name: 'Public Bot',
+        userId: ownerId,
+        visibility: 'public',
+        workspaceId: wsId,
+      },
+      {
+        id: 'agt_quote_private_caller',
+        name: 'Private Caller Bot',
+        userId: ownerId,
+        visibility: 'private',
+        workspaceId: wsId,
+      },
+      {
+        id: 'agt_quote_private_sibling',
+        name: 'Secret Owner Private Bot',
+        userId: ownerId,
+        visibility: 'private',
+        workspaceId: wsId,
+      },
+    ]);
+    await db.insert(agentBotProviders).values([
+      {
+        agentId: 'agt_quote_public',
+        applicationId: 'cli_quote_public',
+        enabled: true,
+        platform: 'feishu',
+        userId: ownerId,
+        workspaceId: wsId,
+      },
+      {
+        agentId: 'agt_quote_private_caller',
+        applicationId: 'cli_quote_private_caller',
+        enabled: true,
+        platform: 'feishu',
+        userId: ownerId,
+        workspaceId: wsId,
+      },
+      {
+        agentId: 'agt_quote_private_sibling',
+        applicationId: 'cli_quote_private_sibling',
+        enabled: true,
+        platform: 'feishu',
+        userId: ownerId,
+        workspaceId: wsId,
+      },
+    ]);
+
+    const quotedPrivateBotMsg = {
+      items: [
+        {
+          body: { content: JSON.stringify({ text: 'Internal update' }) },
+          chat_id: 'oc_test',
+          create_time: '1699999990000',
+          message_id: 'om_parent',
+          msg_type: 'text',
+          sender: { id: 'cli_quote_private_sibling', id_type: 'app_id', sender_type: 'app' },
+        },
+      ],
+    };
+
+    mockDownloadMediaFromRawMessage.mockResolvedValue([]);
+
+    // 1. Public bot quoting owner's private sibling -> must resolve 'Bot'
+    mockGetMessage.mockResolvedValueOnce(quotedPrivateBotMsg);
+    const publicClient = new FeishuClientFactory().createClient(
+      {
+        applicationId: 'cli_quote_public',
+        credentials: { appSecret: 'sec', encryptKey: 'enc' },
+        platform: 'feishu',
+        settings: {},
+      },
+      {
+        agentId: 'agt_quote_public',
+        appUrl: 'https://example.com',
+        db,
+        userId: ownerId,
+        workspaceId: wsId,
+      },
+    );
+    (publicClient as any)._api = { getMessage: mockGetMessage, getUserInfo: mockGetUserInfo };
+    const publicRaw = replyRaw();
+    await publicClient.extractFiles!(makeMessage(publicRaw));
+    expect((publicRaw as any).referenced_message).toEqual({
+      author: { username: 'Bot' },
+      content: 'Internal update',
+    });
+
+    // 2. Private bot owned by same user quoting owner's private sibling -> resolves sibling name
+    mockGetMessage.mockResolvedValueOnce(quotedPrivateBotMsg);
+    const privateClient = new FeishuClientFactory().createClient(
+      {
+        applicationId: 'cli_quote_private_caller',
+        credentials: { appSecret: 'sec', encryptKey: 'enc' },
+        platform: 'feishu',
+        settings: {},
+      },
+      {
+        agentId: 'agt_quote_private_caller',
+        appUrl: 'https://example.com',
+        db,
+        userId: ownerId,
+        workspaceId: wsId,
+      },
+    );
+    (privateClient as any)._api = { getMessage: mockGetMessage, getUserInfo: mockGetUserInfo };
+    const privateRaw = replyRaw();
+    await privateClient.extractFiles!(makeMessage(privateRaw));
+    expect((privateRaw as any).referenced_message).toEqual({
+      author: { username: 'Secret Owner Private Bot' },
+      content: 'Internal update',
+    });
   });
 });
 

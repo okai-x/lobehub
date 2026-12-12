@@ -1,3 +1,5 @@
+import { decodeLarkThreadId } from '@lobechat/chat-adapter-feishu';
+
 import type { WakeChannelKeys, WakeMentions } from '@/server/services/conversationWake/types';
 
 /*
@@ -9,8 +11,8 @@ const DISCORD_USER_MENTION = /<@!?(\d+)>/g;
 const DISCORD_ROLE_MENTION = /<@&(\d+)>/g;
 const DISCORD_EPOCH_MS = 1_420_070_400_000;
 
-const LARK_CHAT_TYPES = new Set(['group', 'p2p']);
-const isLarkPlatform = (platform: string) => platform === 'feishu' || platform === 'lark';
+const isLarkPlatform = (platform: string): platform is 'feishu' | 'lark' =>
+  platform === 'feishu' || platform === 'lark';
 
 /**
  * Re-derives mentions from a Discord message's own text.
@@ -63,15 +65,29 @@ export const resolveChannelKeys = (
     }
   }
 
+  if (isLarkPlatform(platform)) {
+    const decoded = decodeLarkThreadId(platformThreadId, platform);
+    const channelSegment = decoded.chatType
+      ? `${platform}:${decoded.chatType}:${decoded.chatId}`
+      : `${platform}:${decoded.chatId}`;
+    const threadSegment = decoded.threadId
+      ? `${channelSegment}:thread:${decoded.threadId}`
+      : undefined;
+
+    return {
+      channelKey: `${base}:${channelSegment}`,
+      ids: [channelSegment, decoded.chatId, ...(decoded.threadId ? [decoded.threadId] : [])],
+      ...(threadSegment ? { threadKey: `${base}:${threadSegment}` } : {}),
+    };
+  }
+
   // Other platforms encode the conversation as `platform:part:part`. The owner may know it by the
   // whole id or by the id they see in the platform's UI (Telegram chat id, Slack channel id).
-  // Feishu / Lark put the chat type there (`feishu:group:oc_…`), which is no id of the chat.
   const [, ...parts] = platformThreadId.split(':');
-  const ids = isLarkPlatform(platform) ? parts.filter((part) => !LARK_CHAT_TYPES.has(part)) : parts;
 
   return {
     channelKey: `${base}:${platformThreadId}`,
-    ids: [platformThreadId, ...ids.filter(Boolean)],
+    ids: [platformThreadId, ...parts.filter(Boolean)],
   };
 };
 
@@ -113,6 +129,15 @@ export const resolveConversationLogKeys = (
 
       return threadId ? [channel, `${channel}:${threadId}`] : [channel];
     }
+  }
+
+  if (isLarkPlatform(platform)) {
+    const decoded = decodeLarkThreadId(platformThreadId, platform);
+    const channel = decoded.chatType
+      ? `${platform}:${decoded.chatType}:${decoded.chatId}`
+      : `${platform}:${decoded.chatId}`;
+
+    return decoded.threadId ? [channel, `${channel}:thread:${decoded.threadId}`] : [channel];
   }
 
   return [`${platform}:${platformThreadId.split(':').slice(1).join(':')}`];

@@ -535,6 +535,20 @@ export interface AgentState {
   discoveredAgentFiles?: DiscoveredAgentFiles;
   /** @deprecated Use `world.enableExpertise`. */
   enableExpertise?: boolean;
+  /**
+   * Per-turn ephemeral user-message text presented to the LLM in place of the
+   * persisted `state.origin.sourceMessageId` content across every step of this
+   * operation, while Postgres keeps the clean user prompt.
+   *
+   * Never serialized to client/SSE/Gateway events (stripped by `stripEphemeralAgentState`).
+   */
+  ephemeralUserMessage?: string;
+  /**
+   * Clean persisted user prompt paired with `ephemeralUserMessage`, so outbound
+   * client state projections can restore clean user message content without
+   * mutating the working runtime state.
+   */
+  ephemeralUserPromptCleanContent?: string;
   error?: any;
   /** @deprecated Use `world.expertise`. */
   expertise?: ExpertiseContextSnapshot;

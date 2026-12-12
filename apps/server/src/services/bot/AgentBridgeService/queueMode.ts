@@ -29,6 +29,7 @@ export async function executeWithHooksQueueMode(
     callbackUrl: string;
     channelContext?: DiscordChannelContext;
     client?: PlatformClient;
+    ephemeralUserMessage?: string;
     files?: any;
     progressMessage?: SentMessage;
     prompt: string;
@@ -47,6 +48,7 @@ export async function executeWithHooksQueueMode(
     callbackUrl,
     channelContext,
     client,
+    ephemeralUserMessage,
     files,
     progressMessage,
     prompt,
@@ -74,6 +76,7 @@ export async function executeWithHooksQueueMode(
               thread: channelContext.thread,
             }
           : undefined,
+        ...(ephemeralUserMessage ? { ephemeralUserMessage } : undefined),
         files,
         hooks: [
           {

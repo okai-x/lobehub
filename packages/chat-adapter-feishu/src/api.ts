@@ -5,6 +5,63 @@ const BASE_URLS: Record<string, string> = {
 
 const MAX_TEXT_LENGTH = 4000;
 
+export class LarkApiError extends Error {
+  readonly code?: number;
+  readonly httpStatus: number;
+  readonly permissionViolations?: string[];
+
+  constructor(
+    message: string,
+    options: { code?: number; httpStatus: number; permissionViolations?: string[] },
+  ) {
+    super(message);
+    this.name = 'LarkApiError';
+    this.code = options.code;
+    this.httpStatus = options.httpStatus;
+    this.permissionViolations = options.permissionViolations;
+  }
+}
+
+export function larkErrorCode(error: unknown): number | undefined {
+  if (error instanceof LarkApiError && typeof error.code === 'number') {
+    return error.code;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  const jsonCode = /"code"\s*:\s*(\d+)/.exec(message);
+  if (jsonCode) return Number(jsonCode[1]);
+  const apiFailed = /failed:\s*(?:\d{3}\s+)?(\d{4,})\b/.exec(message);
+  if (apiFailed) return Number(apiFailed[1]);
+  const standalone = /\b(99991672|230027|230073|230110|232033|41050)\b/.exec(message);
+  if (standalone) return Number(standalone[1]);
+  return undefined;
+}
+
+const LARK_ROSTER_PERMISSION_ERROR_CODES = new Set([230_027, 232_033, 99_991_672]);
+
+/**
+ * Classify Lark/Feishu chat-member roster errors (`GET /im/v1/chats/:id/members`)
+ * that represent a non-transient permission denial rather than a retryable failure:
+ * - `230027`: missing permission scope
+ * - `232033`: external-group chat-members permission denial
+ * - `99991672`: app lacks required API scope
+ * - or explicit permission-violation / access-denied error payloads.
+ */
+export function isLarkRosterPermissionError(error: unknown): boolean {
+  const code = larkErrorCode(error);
+  if (code !== undefined && LARK_ROSTER_PERMISSION_ERROR_CODES.has(code)) {
+    return true;
+  }
+  if (error instanceof LarkApiError && error.permissionViolations?.length) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    message.includes('Access denied') ||
+    message.includes('Permission denied') ||
+    message.includes('permission_violations')
+  );
+}
+
 /**
  * `LARK_API_BASE_URL` redirects every call (auth included) to a stand-in Open
  * API — the seam a local acceptance run uses to drive the real client without
@@ -76,31 +133,47 @@ export class LarkApiClient {
   }
 
   /**
-   * List messages in a chat.
+   * List messages in a chat or topic thread (`container_id_type=chat|thread`).
    *
    * `sortType` defaults to `ByCreateTimeAsc` on Feishu's side, i.e. the FIRST
-   * page is the OLDEST messages in the chat. A caller that wants "what was
+   * page is the OLDEST messages in the container. A caller that wants "what was
    * just discussed" must ask for `ByCreateTimeDesc` — and keep passing the
    * same value on every `pageToken` follow-up, which Feishu requires.
+   *
+   * Lark OpenAPI rejects `start_time` / `end_time` when `containerIdType === 'thread'`,
+   * so time bounds are omitted automatically for thread containers.
    */
   async listMessages(
-    chatId: string,
+    containerId: string,
     options?: {
+      containerIdType?: 'chat' | 'thread';
+      endTime?: string;
       pageSize?: number;
       pageToken?: string;
+      signal?: AbortSignal;
       sortType?: 'ByCreateTimeAsc' | 'ByCreateTimeDesc';
       startTime?: string;
-      endTime?: string;
     },
   ): Promise<{ items: any[]; hasMore: boolean; pageToken?: string }> {
-    const params = new URLSearchParams({ container_id_type: 'chat', container_id: chatId });
+    const containerIdType = options?.containerIdType ?? 'chat';
+    const params = new URLSearchParams({
+      container_id_type: containerIdType,
+      container_id: containerId,
+    });
     if (options?.pageSize) params.set('page_size', String(options.pageSize));
     if (options?.pageToken) params.set('page_token', options.pageToken);
     if (options?.sortType) params.set('sort_type', options.sortType);
-    if (options?.startTime) params.set('start_time', options.startTime);
-    if (options?.endTime) params.set('end_time', options.endTime);
+    if (containerIdType !== 'thread') {
+      if (options?.startTime) params.set('start_time', options.startTime);
+      if (options?.endTime) params.set('end_time', options.endTime);
+    }
 
-    const data = await this.call('GET', `/im/v1/messages?${params.toString()}`, {});
+    const data = await this.call(
+      'GET',
+      `/im/v1/messages?${params.toString()}`,
+      {},
+      options?.signal,
+    );
     return {
       hasMore: data.data.has_more,
       items: data.data.items || [],
@@ -108,10 +181,15 @@ export class LarkApiClient {
     };
   }
 
-  async replyMessage(messageId: string, text: string): Promise<{ messageId: string; raw: any }> {
-    const data = await this.call('POST', `/im/v1/messages/${messageId}/reply`, {
+  async replyMessage(
+    messageId: string,
+    text: string,
+    options?: { replyInThread?: boolean },
+  ): Promise<{ messageId: string; raw: any }> {
+    const data = await this.call('POST', `/im/v1/messages/${encodeURIComponent(messageId)}/reply`, {
       content: JSON.stringify({ text: this.truncateText(text) }),
       msg_type: 'text',
+      ...(options?.replyInThread ? { reply_in_thread: true } : {}),
     });
     return { messageId: data.data.message_id, raw: data.data };
   }
@@ -139,6 +217,31 @@ export class LarkApiClient {
   async getChatInfo(chatId: string): Promise<any> {
     const data = await this.call('GET', `/im/v1/chats/${chatId}`, {});
     return data.data;
+  }
+
+  async listChatMembers(
+    chatId: string,
+    options?: { pageSize?: number; pageToken?: string; signal?: AbortSignal },
+  ): Promise<{
+    hasMore: boolean;
+    items: Array<{ member_id: string; name: string }>;
+    pageToken?: string;
+  }> {
+    const params = new URLSearchParams({ member_id_type: 'open_id' });
+    if (options?.pageSize) params.set('page_size', String(options.pageSize));
+    if (options?.pageToken) params.set('page_token', options.pageToken);
+
+    const data = await this.call(
+      'GET',
+      `/im/v1/chats/${chatId}/members?${params.toString()}`,
+      {},
+      options?.signal,
+    );
+    return {
+      hasMore: Boolean(data.data?.has_more),
+      items: Array.isArray(data.data?.items) ? data.data.items : [],
+      pageToken: data.data?.page_token || undefined,
+    };
   }
 
   async getBotInfo(): Promise<any> {
@@ -191,7 +294,10 @@ export class LarkApiClient {
     return null;
   }
 
-  async getUserInfo(openId: string): Promise<{ name?: string } | null> {
+  async getUserInfo(
+    openId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ name?: string } | null> {
     const userIdType = openId.startsWith('ou_')
       ? 'open_id'
       : openId.startsWith('on_')
@@ -202,6 +308,7 @@ export class LarkApiClient {
       'GET',
       `/contact/v3/users/${openId}?user_id_type=${userIdType}`,
       {},
+      options?.signal,
     );
     const user = data.data?.user;
     if (!user) return null;
@@ -275,6 +382,26 @@ export class LarkApiClient {
       content,
       msg_type: msgType,
       receive_id: chatId,
+    });
+    return { messageId: data.data.message_id, raw: data.data };
+  }
+
+  /**
+   * Reply with a non-text Lark/Feishu message (`image` / `file` / `audio` / `media`),
+   * optionally inside a topic thread (`reply_in_thread: true`).
+   *
+   * See: https://open.feishu.cn/document/server-docs/im-v1/message/reply
+   */
+  async replyMessageWithMsgType(
+    messageId: string,
+    msgType: 'image' | 'file' | 'audio' | 'media',
+    content: string,
+    options?: { replyInThread?: boolean },
+  ): Promise<{ messageId: string; raw: any }> {
+    const data = await this.call('POST', `/im/v1/messages/${encodeURIComponent(messageId)}/reply`, {
+      content,
+      msg_type: msgType,
+      ...(options?.replyInThread ? { reply_in_thread: true } : {}),
     });
     return { messageId: data.data.message_id, raw: data.data };
   }
@@ -374,7 +501,7 @@ export class LarkApiClient {
   // Auth
   // ------------------------------------------------------------------
 
-  async getTenantAccessToken(): Promise<string> {
+  async getTenantAccessToken(signal?: AbortSignal): Promise<string> {
     if (this.cachedToken && Date.now() < this.tokenExpiresAt) {
       return this.cachedToken;
     }
@@ -383,16 +510,26 @@ export class LarkApiClient {
       body: JSON.stringify({ app_id: this.appId, app_secret: this.appSecret }),
       headers: { 'Content-Type': 'application/json' },
       method: 'POST',
+      ...(signal ? { signal } : undefined),
     });
 
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(`Lark auth failed: ${response.status} ${text}`);
+      const parsed = LarkApiClient.parseJsonBody(text);
+      throw new LarkApiError(`Lark auth failed: ${response.status} ${text}`, {
+        code: typeof parsed?.code === 'number' ? parsed.code : undefined,
+        httpStatus: response.status,
+        permissionViolations: LarkApiClient.collectPermissionViolations(parsed?.error),
+      });
     }
 
     const data: any = await response.json();
     if (data.code !== 0) {
-      throw new Error(`Lark auth error: ${data.code} ${data.msg}`);
+      throw new LarkApiError(`Lark auth error: ${data.code} ${data.msg}`, {
+        code: typeof data.code === 'number' ? data.code : undefined,
+        httpStatus: response.status,
+        permissionViolations: LarkApiClient.collectPermissionViolations(data.error),
+      });
     }
 
     this.cachedToken = data.tenant_access_token;
@@ -442,8 +579,32 @@ export class LarkApiClient {
     return parts.length > 0 ? ` (${parts.join('; ')})` : '';
   }
 
-  private async call(method: string, path: string, body: Record<string, unknown>): Promise<any> {
-    const token = await this.getTenantAccessToken();
+  private static collectPermissionViolations(error: any): string[] | undefined {
+    if (!error || typeof error !== 'object' || !Array.isArray(error.permission_violations)) {
+      return undefined;
+    }
+    const scopes = error.permission_violations
+      .map((v: any) => v?.subject ?? v?.type)
+      .filter((s: unknown): s is string => typeof s === 'string' && s.length > 0);
+    return scopes.length > 0 ? scopes : undefined;
+  }
+
+  private static parseJsonBody(text: string): Record<string, any> | undefined {
+    try {
+      const parsed = JSON.parse(text);
+      return parsed && typeof parsed === 'object' ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async call(
+    method: string,
+    path: string,
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<any> {
+    const token = await this.getTenantAccessToken(signal);
     const url = `${this.baseUrl}${path}`;
 
     const init: RequestInit = {
@@ -452,6 +613,7 @@ export class LarkApiClient {
         'Content-Type': 'application/json',
       },
       method,
+      ...(signal ? { signal } : undefined),
     };
 
     if (method !== 'GET' && method !== 'DELETE') {
@@ -462,14 +624,24 @@ export class LarkApiClient {
 
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(`Lark API ${method} ${path} failed: ${response.status} ${text}`);
+      const parsed = LarkApiClient.parseJsonBody(text);
+      throw new LarkApiError(`Lark API ${method} ${path} failed: ${response.status} ${text}`, {
+        code: typeof parsed?.code === 'number' ? parsed.code : undefined,
+        httpStatus: response.status,
+        permissionViolations: LarkApiClient.collectPermissionViolations(parsed?.error),
+      });
     }
 
     const data: any = await response.json();
 
     if (data.code !== 0) {
-      throw new Error(
+      throw new LarkApiError(
         `Lark API ${method} ${path} failed: ${data.code} ${data.msg}${LarkApiClient.describeError(data.error)}`,
+        {
+          code: typeof data.code === 'number' ? data.code : undefined,
+          httpStatus: response.status,
+          permissionViolations: LarkApiClient.collectPermissionViolations(data.error),
+        },
       );
     }
 
@@ -493,12 +665,21 @@ export class LarkApiClient {
 
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(`Lark API multipart POST ${path} failed: ${response.status} ${text}`);
+      const parsed = LarkApiClient.parseJsonBody(text);
+      throw new LarkApiError(`Lark API multipart POST ${path} failed: ${response.status} ${text}`, {
+        code: typeof parsed?.code === 'number' ? parsed.code : undefined,
+        httpStatus: response.status,
+        permissionViolations: LarkApiClient.collectPermissionViolations(parsed?.error),
+      });
     }
 
     const data: any = await response.json();
     if (data.code !== 0) {
-      throw new Error(`Lark API multipart POST ${path} failed: ${data.code} ${data.msg}`);
+      throw new LarkApiError(`Lark API multipart POST ${path} failed: ${data.code} ${data.msg}`, {
+        code: typeof data.code === 'number' ? data.code : undefined,
+        httpStatus: response.status,
+        permissionViolations: LarkApiClient.collectPermissionViolations(data.error),
+      });
     }
     return data;
   }

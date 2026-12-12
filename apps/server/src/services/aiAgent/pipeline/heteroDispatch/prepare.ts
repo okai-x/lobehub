@@ -12,6 +12,8 @@ import {
 } from '@lobechat/heterogeneous-agents';
 import {
   CHANNEL_CLI_INSTRUCTIONS,
+  CLI_BOT_GROUP_CONTEXT_INSTRUCTIONS,
+  formatBotPlatformContext,
   formatContextSelections,
   formatPageSelections,
 } from '@lobechat/prompts';
@@ -66,6 +68,8 @@ export const prepareHeteroRun = async (
     | 'agentConfig'
     | 'appContext'
     | 'assistantMessageId'
+    | 'botPlatformContext'
+    | 'ephemeralUserMessage'
     | 'prompt'
     | 'shareGate'
     | 'topicId'
@@ -87,7 +91,16 @@ export const prepareHeteroRun = async (
   /** Where the run lands, known once the routing that runs alongside this resolves. */
   target: { runsInSandbox: Promise<boolean> },
 ) => {
-  const { agentConfig, appContext, assistantMessageId, prompt, topicId, userMessageMetadata } = ctx;
+  const {
+    agentConfig,
+    appContext,
+    assistantMessageId,
+    botPlatformContext,
+    ephemeralUserMessage,
+    prompt,
+    topicId,
+    userMessageMetadata,
+  } = ctx;
   const {
     heteroType,
     heterogeneousProvider,
@@ -348,6 +361,32 @@ export const prepareHeteroRun = async (
     : pageSelections?.length
       ? formatPageSelections(pageSelections)
       : undefined;
+  // Bot-channel CLI runs bypass the native ContextEngine, so supply the trusted
+  // platform/attribution/boundary/supersession rules unconditionally for every
+  // `RequestTrigger.Bot` turn (including resumed turns whose current group
+  // window is empty, denied, or skipped).
+  //
+  // Harnesses with a trusted system-prompt channel (`claude-code` via
+  // `--append-system-prompt-file` / `execStdinPayload.systemPrompt`) receive
+  // `trustedBotInstructions` in `systemPrompt` (outside user content).
+  // Harnesses where `buildHeterogeneousSystemPrompt` returns `undefined`
+  // (e.g. `codex`, which has no separate system-prompt channel) receive the
+  // same rules in `baseSystemContext` (`systemContext`) so every supported CLI
+  // harness enforces them.
+  const isBotTrigger = ctx.trigger === RequestTrigger.Bot;
+  const trustedBotInstructions = isBotTrigger
+    ? joinSystemContext(
+        botPlatformContext ? formatBotPlatformContext(botPlatformContext) : undefined,
+        CLI_BOT_GROUP_CONTEXT_INSTRUCTIONS,
+      )
+    : undefined;
+  const heteroSystemPrompt = buildHeterogeneousSystemPrompt(heteroType, {
+    systemRole: joinSystemContext(
+      agentConfig.systemRole?.trim() || undefined,
+      trustedBotInstructions,
+    ),
+  });
+  const fallbackBotSystemContext = heteroSystemPrompt ? undefined : trustedBotInstructions;
   // A share visitor's turn opens by saying who is writing, so the agent stops
   // treating the visitor as the machine's owner and delivers files as Works.
   const baseSystemContext = joinSystemContext(
@@ -358,10 +397,13 @@ export const prepareHeteroRun = async (
     viewedGoalContext,
     selectionContext,
     formatSourceDeviceContext(userMessageMetadata?.sourceDevice),
+    fallbackBotSystemContext,
     isChannelOperation ? CHANNEL_CLI_INSTRUCTIONS : undefined,
   );
   // A share visitor gets no goal capability (see `heteroOperationCapabilities`),
-  // so a `/goal` prompt must not add goal instructions either.
+  // so a `/goal` prompt must not add goal instructions either. Always inspect
+  // clean `prompt` (never `ephemeralUserMessage`) so `/goal` inside passive
+  // `<channel_message>` context cannot activate goal mode.
   const agentSystemContext = shareGate
     ? baseSystemContext
     : withConversationGoalPrompt(baseSystemContext, prompt);
@@ -440,18 +482,17 @@ export const prepareHeteroRun = async (
     // Non-image attachments have no content block a CLI accepts, so they ride
     // in the prompt as download links — otherwise the agent never sees them.
     prompt: appendAttachedFilesToPrompt(
-      stripGoalCommand(prompt),
+      stripGoalCommand(ephemeralUserMessage ?? prompt),
       collectHeteroAttachedFiles(runAttachments),
     ),
     repos: topicRepos,
     resumeFallbackSystemContext,
     resumeSessionId,
     systemContext,
-    // The agent's core instruction reaches the CLI's system prompt, where
-    // `systemContext` above opens the user's turn.
-    systemPrompt: buildHeterogeneousSystemPrompt(heteroType, {
-      systemRole: agentConfig.systemRole,
-    }),
+    // The agent's core instruction (and trusted bot attribution rules on
+    // harnesses with a system-prompt channel) reaches the CLI's system prompt,
+    // while `systemContext` above opens the user's turn.
+    systemPrompt: heteroSystemPrompt,
     topicId,
     userId: deps.userId,
   };

@@ -16,6 +16,10 @@ export interface BotPlatformContext {
   duty?: BotPlatformInfo['duty'];
   /** The bot woke in its follow-up window (see `formatBotPlatformContext`). */
   followup?: BotPlatformInfo['followup'];
+  /** Recent group messages were pre-injected in `<group_conversation_context>`. */
+  groupContextInjected?: boolean;
+  /** History read permission was denied for this app/conversation (e.g. Lark 230027). */
+  historyReadDenied?: boolean;
   /** The bot woke only because its name is in the text (see `formatBotPlatformContext`). */
   named?: boolean;
   /** Acknowledgement already posted before the run (see `formatBotPlatformContext`). */

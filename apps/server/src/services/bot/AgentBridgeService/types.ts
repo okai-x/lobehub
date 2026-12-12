@@ -15,6 +15,11 @@ export interface DiscordChannelContext {
 export interface ThreadState {
   channelContext?: DiscordChannelContext;
   /**
+   * Epoch ms recorded ONLY when `/new` explicitly resets this thread's conversation.
+   * Bounds stateless group context injection so pre-reset messages stay excluded.
+   */
+  historyResetAtMs?: number;
+  /**
    * Per-conversation execution mode set via the `/mode` command. When present
    * it overrides the agent's own `chatConfig.toolMode` for every run in this
    * thread; absent means "follow the agent's configured default".

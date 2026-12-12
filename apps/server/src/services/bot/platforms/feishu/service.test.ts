@@ -1,10 +1,15 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { clearFeishuIdentityCaches } from './identityDirectory';
 import { FeishuMessageService } from './service';
 
 const makeService = (listMessages: ReturnType<typeof vi.fn>) =>
   new FeishuMessageService({ listMessages } as any, 'feishu');
+
+beforeEach(() => {
+  clearFeishuIdentityCaches();
+});
 
 describe('FeishuMessageService.reactToMessage', () => {
   it('translates unicode into the named emoji_type Feishu actually accepts', async () => {
@@ -145,6 +150,90 @@ describe('FeishuMessageService.readMessages', () => {
     expect(result.messages?.map((m) => m.content)).toEqual([
       '纪要 (https://lobe-hub.feishu.cn/docx/PostTok)',
       '会议纪要已生成\n9/9 评审会\n[links: https://lobe-hub.feishu.cn/docx/CardTok]',
+    ]);
+  });
+
+  it('batch-enriches authors (human, self bot, sibling/external bot) and expands mentions, media placeholders, and [recalled]', async () => {
+    const listMessages = vi.fn().mockResolvedValue({
+      hasMore: false,
+      items: [
+        {
+          body: { content: JSON.stringify({ text: 'withdrawn' }) },
+          create_time: '1700000004000',
+          deleted: true,
+          message_id: 'om_4',
+          msg_type: 'text',
+          sender: { id: 'ou_kai', id_type: 'open_id', sender_type: 'user' },
+        },
+        {
+          body: { content: JSON.stringify({ image_key: 'img_k' }) },
+          create_time: '1700000003000',
+          message_id: 'om_3',
+          msg_type: 'image',
+          sender: { id: 'cli_ext_app', id_type: 'app_id', sender_type: 'app' },
+        },
+        {
+          body: { content: JSON.stringify({ text: '收到 @_user_10' }) },
+          create_time: '1700000002000',
+          mentions: [{ id: 'ou_kai', id_type: 'open_id', key: '@_user_10', name: 'Kai' }],
+          message_id: 'om_2',
+          msg_type: 'text',
+          sender: { id: 'cli_pm_self', id_type: 'app_id', sender_type: 'app' },
+        },
+        {
+          body: { content: JSON.stringify({ text: '@_user_1 跟进下 @_all' }) },
+          create_time: '1700000001000',
+          mentions: [{ id: 'ou_bot_pm', id_type: 'open_id', key: '@_user_1', name: 'Kai PM 测试' }],
+          message_id: 'om_1',
+          msg_type: 'text',
+          sender: { id: 'ou_alice', id_type: 'open_id', sender_type: 'user' },
+        },
+      ],
+    });
+    const listChatMembers = vi.fn().mockResolvedValue({
+      hasMore: false,
+      items: [{ member_id: 'ou_alice', name: 'Alice' }],
+    });
+
+    const service = new FeishuMessageService({ listChatMembers, listMessages } as any, 'feishu', {
+      applicationId: 'cli_pm_self',
+      currentAgentName: 'Kai PM 测试',
+    });
+
+    const result = await service.readMessages({
+      channelId: 'oc_chat_1',
+      platform: 'feishu',
+    });
+
+    expect(result.messages).toEqual([
+      {
+        author: { id: 'ou_alice', isBot: false, isSelf: false, name: 'Alice' },
+        content: '@Kai PM 测试 跟进下 @all',
+        id: 'om_1',
+        replyTo: undefined,
+        timestamp: new Date(1_700_000_001_000).toISOString(),
+      },
+      {
+        author: { id: 'cli_pm_self', isBot: true, isSelf: true, name: 'Kai PM 测试' },
+        content: '收到 @Kai',
+        id: 'om_2',
+        replyTo: undefined,
+        timestamp: new Date(1_700_000_002_000).toISOString(),
+      },
+      {
+        author: { id: 'cli_ext_app', isBot: true, isSelf: false, name: 'Bot' },
+        content: '[image]',
+        id: 'om_3',
+        replyTo: undefined,
+        timestamp: new Date(1_700_000_003_000).toISOString(),
+      },
+      {
+        author: { id: 'ou_kai', isBot: false, isSelf: false, name: 'Kai' },
+        content: '[recalled]',
+        id: 'om_4',
+        replyTo: undefined,
+        timestamp: new Date(1_700_000_004_000).toISOString(),
+      },
     ]);
   });
 });
