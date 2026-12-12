@@ -19,6 +19,7 @@ import {
   type BotReplyLocale,
   type DmSettings,
   extractDmSettings,
+  extractGroupSettings,
   extractGuestSettings,
   extractReplyEmojis,
   extractUserAllowlist,
@@ -83,7 +84,6 @@ export function registerHandlers(
   commands: BotCommand[],
   info: ResolvedAgentInfo & {
     applicationId: string;
-    groupSettings: GroupSettings;
     platform: string;
     settings?: Record<string, any>;
   },
@@ -106,6 +106,7 @@ export function registerHandlers(
   const reactionMode = normalizeBotReactionMode(info.settings?.reactionMode);
   const dmSettings: DmSettings = extractDmSettings(info.settings);
   const guestSettings: GuestSettings = extractGuestSettings(info.settings);
+  const groupSettings: GroupSettings = extractGroupSettings(info.settings);
   const userAllowlist: UserAllowlist = extractUserAllowlist(info.settings);
   /**
    * Operator-configured keywords (). When non-empty, a non-@mention
@@ -216,14 +217,14 @@ export function registerHandlers(
     return detected ?? fallbackReplyLocale;
   };
 
-  const { admitsGroupBotMention, passGatesOrNotify } = createAccessGate({
+  const passGatesOrNotify = createAccessGate({
     agentId,
     applicationId,
     bot,
     client,
     dmSettings,
     getRedisClient,
-    groupSettings: info.groupSettings,
+    groupSettings,
     guestSettings,
     operatorUserId,
     platform,
@@ -287,13 +288,7 @@ export function registerHandlers(
     gateThread: Parameters<typeof passGatesOrNotify>[0] = thread,
   ): Promise<'access-gate-rejected' | 'command' | undefined> => {
     if (isLarkPlatform && message.author.isBot === true) {
-      if (
-        message.text.trimStart().startsWith('/') ||
-        !(await admitsGroupBotMention(thread, message))
-      ) {
-        return 'access-gate-rejected';
-      }
-      return;
+      return 'access-gate-rejected';
     }
     // Discovery commands such as /whoami answer before the human access gate.
     if (await tryDispatch(thread, message.text, message.author, replyLocale, { ungatedOnly: true }))
@@ -645,8 +640,7 @@ export function registerHandlers(
       message,
     ]);
     remember('onSubscribedMessage', [...(context?.skipped ?? []), message], thread);
-    // Only an explicit Lark/Feishu peer mention can continue a subscribed bot conversation.
-    if (message.author.isBot === true && (!isLarkPlatform || message.isMention !== true)) return;
+    if (message.author.isBot === true) return;
     const replyLocale = detectReplyLocale(message);
 
     // Group / channel / thread policy: only respond when the bot is @-mentioned.
