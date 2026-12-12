@@ -361,4 +361,23 @@ describe('buildBotSender', () => {
         .avatar,
     ).toBeUndefined();
   });
+
+  it('stamps normalized origin platformMessageIds across merged bursts and :replay: suffixes', () => {
+    const first = {
+      author: { fullName: 'Kai', userId: 'ou_1', userName: 'Kai' },
+      id: 'om_1',
+      raw: {},
+    };
+    const second = {
+      author: { fullName: 'Kai', userId: 'ou_1', userName: 'Kai' },
+      id: 'om_2:replay:1700000001000:0',
+      raw: {},
+    };
+    const merged = {
+      ...second,
+      [SOURCE_MESSAGES_FIELD]: [first, second, { ...first, id: 'om_1:replay:1700000002000:1' }],
+    };
+
+    expect(buildBotSender(merged, 'feishu').platformMessageIds).toEqual(['om_1', 'om_2']);
+  });
 });

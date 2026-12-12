@@ -30,6 +30,8 @@ import {
   type BotPlatformRuntimeContext,
   type BotProviderConfig,
   ClientFactory,
+  type InboundConversationContextParams,
+  type InboundConversationContextResult,
   messengerContentText,
   type PlatformClient,
   type PlatformMessenger,
@@ -39,6 +41,7 @@ import {
 } from '../types';
 import { formatUsageStats } from '../utils';
 import { isSoloBotChat } from './chatComposition';
+import { fetchFeishuConversationContext } from './conversationContext';
 import { FeishuWSConnection } from './gateway';
 import { resolveFeishuSenderAuthor } from './identityDirectory';
 import { readReactionIds, writeReactionIds } from './reactionTracker';
@@ -160,21 +163,25 @@ function createMessenger(
         replyTarget && (hasText || hasAttachments)
           ? await resolveLarkThreadReplyTarget(api, replyTarget)
           : replyTarget;
+      const deliveredIds: string[] = [];
       if (hasText) {
-        if (resolvedReplyTarget) {
-          await replyLarkText(api, resolvedReplyTarget, text);
-        } else {
-          await api.sendMessage(chatId, text);
-        }
+        const sentText = resolvedReplyTarget
+          ? await replyLarkText(api, resolvedReplyTarget, text)
+          : await api.sendMessage(chatId, text);
+        if (sentText?.messageId) deliveredIds.push(sentText.messageId);
       }
       if (hasAttachments) {
         const sent = await sendFeishuAttachments(api, chatId, attachments!, resolvedReplyTarget);
         warnAttachmentFailures(`bot-platform:${platform}:reply`, sent.failures);
+        if (sent.messageIds?.length) deliveredIds.push(...sent.messageIds);
         if (!hasText && sent.delivered === 0) {
           throw new Error(
             `Failed to deliver ${attachments!.length} attachment(s): ${summarizeAttachmentFailures(sent.failures)}`,
           );
         }
+      }
+      if (deliveredIds.length > 0) {
+        return { messageId: deliveredIds[0], messageIds: deliveredIds };
       }
     },
     deleteMessage: async (messageId) => {
@@ -189,9 +196,14 @@ function createMessenger(
       const hasAttachments = Boolean(attachments?.length);
       if (hasText || !hasAttachments) {
         await api.editMessage(messageId, text);
+        const deliveredIds: string[] = messageId ? [messageId] : [];
         if (hasAttachments) {
           const sent = await sendFeishuAttachments(api, chatId, attachments!, replyTarget);
           warnAttachmentFailures(`bot-platform:${platform}:reply`, sent.failures);
+          if (sent.messageIds?.length) deliveredIds.push(...sent.messageIds);
+        }
+        if (deliveredIds.length > 0) {
+          return { messageId: deliveredIds[0], messageIds: deliveredIds };
         }
         return;
       }
@@ -212,6 +224,9 @@ function createMessenger(
             error,
           );
         });
+      }
+      if (sent.messageIds?.length) {
+        return { messageId: sent.messageIds[0], messageIds: sent.messageIds };
       }
     },
     // Feishu's delete endpoint is keyed by `reaction_id` (protocol-spec §5.2),
@@ -533,6 +548,22 @@ class FeishuWebhookClient implements PlatformClient {
     });
   }
 
+  async fetchConversationContext(
+    params: InboundConversationContextParams,
+  ): Promise<InboundConversationContextResult> {
+    return fetchFeishuConversationContext(
+      { api: this.api, applicationId: this.applicationId, platform: this.domain },
+      {
+        ...params,
+        callerAgentId: params.callerAgentId ?? this.context.agentId,
+        db: params.db ?? this.context.db,
+        userId: params.userId ?? this.context.userId,
+        workspaceId:
+          params.workspaceId !== undefined ? params.workspaceId : this.context.workspaceId,
+      },
+    );
+  }
+
   extractChatId(platformThreadId: string): string {
     return extractChatId(platformThreadId);
   }
@@ -752,6 +783,22 @@ class FeishuWSClientImpl implements PlatformClient {
       userId: this.context.userId,
       workspaceId: this.context.workspaceId,
     });
+  }
+
+  async fetchConversationContext(
+    params: InboundConversationContextParams,
+  ): Promise<InboundConversationContextResult> {
+    return fetchFeishuConversationContext(
+      { api: this.api, applicationId: this.applicationId, platform: this.domain },
+      {
+        ...params,
+        callerAgentId: params.callerAgentId ?? this.context.agentId,
+        db: params.db ?? this.context.db,
+        userId: params.userId ?? this.context.userId,
+        workspaceId:
+          params.workspaceId !== undefined ? params.workspaceId : this.context.workspaceId,
+      },
+    );
   }
 
   extractChatId(platformThreadId: string): string {

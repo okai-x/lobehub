@@ -65,6 +65,8 @@ export const buildPreInitState = (
     disabledPluginIds,
     discordContext,
     enableExpertise,
+    ephemeralUserMessage,
+    ephemeralUserPromptCleanContent,
     additionalContexts,
     evalContext,
     evalRuntime,
@@ -180,6 +182,9 @@ export const buildPreInitState = (
     // `normalizeAgentState`'s COMPAT_MIRROR_PATHS) once no pre-slot worker
     // can pick up a step. The `expertise` mirror is the init's.
     enableExpertise,
+    ...(ephemeralUserMessage && { ephemeralUserMessage }),
+    ...(ephemeralUserMessage &&
+      ephemeralUserPromptCleanContent !== undefined && { ephemeralUserPromptCleanContent }),
     userInterventionConfig,
     // The caller's own context for this run (Runs API), kept even when empty:
     // its presence is what makes each step look for a mid-run replacement.

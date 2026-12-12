@@ -3,6 +3,7 @@ import type {
   LlmExecuteData,
   ToolExecuteData,
 } from '@lobechat/agent-gateway-client';
+import { stripEphemeralAgentState } from '@lobechat/agent-runtime';
 import type { ChatMessageError } from '@lobechat/types';
 import debug from 'debug';
 import urlJoin from 'url-join';
@@ -462,7 +463,7 @@ export class GatewayStreamNotifier implements IStreamEventManager {
           provider: finalState?.modelRuntimeConfig?.provider,
         }),
       }),
-      ...(!messagePatchMode && { finalState }),
+      ...(!messagePatchMode && { finalState: stripEphemeralAgentState(finalState) }),
       ...(messagePatchMode && { messagePatchMode: true, messageRevision }),
       reason,
       reasonDetail: effectiveReasonDetail,

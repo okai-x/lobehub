@@ -11,6 +11,7 @@ import debug from 'debug';
 
 import type { MessengerPlatform } from '@/config/messenger';
 import { AgentBotProviderModel } from '@/database/models/agentBotProvider';
+import { MessageModel } from '@/database/models/message';
 import { TopicModel } from '@/database/models/topic';
 import { type LobeChatDatabase } from '@/database/type';
 import { getAgentRuntimeRedisClient } from '@/server/modules/AgentRuntime/redis';
@@ -33,6 +34,7 @@ import type {
   BotReplyLocale,
   PlatformClient,
   PlatformMessenger,
+  PlatformMessengerDeliveryResult,
   UsageStats,
 } from './platforms';
 import {
@@ -77,6 +79,28 @@ const describePlatformError = (error: unknown): string => {
     return parts.join(' ');
   }
   return String(error);
+};
+
+const collectDeliveryMessageIds = (
+  receipt: PlatformMessengerDeliveryResult | void,
+  fallbackId?: string,
+): string[] => {
+  const rawIds: string[] = [];
+  if (receipt?.messageIds?.length) {
+    rawIds.push(...receipt.messageIds);
+  } else if (receipt?.messageId) {
+    rawIds.push(receipt.messageId);
+  } else if (fallbackId) {
+    rawIds.push(fallbackId);
+  }
+  const normalized = new Set<string>();
+  for (const id of rawIds) {
+    const trimmed = id?.trim();
+    if (!trimmed) continue;
+    const originId = getOriginMessageId({ id: trimmed }).trim();
+    if (originId) normalized.add(originId);
+  }
+  return [...normalized];
 };
 
 // --------------- Callback body types ---------------
@@ -230,7 +254,7 @@ export class BotCallbackService {
       // Stop typing on the gateway
       this.stopGatewayTyping(connectionId, platformThreadId);
 
-      const noReply = await this.handleCompletion(
+      const { noReply } = await this.handleCompletion(
         body,
         messenger,
         progressMessageId ?? '',
@@ -241,6 +265,7 @@ export class BotCallbackService {
         options?.strictDelivery,
         options?.deliveredChunkCount,
         options?.onChunkDelivered,
+        workspaceId,
       );
       // Cleanup follows what was actually applied, not the current setting: a
       // run that placed a reaction must still remove it after the bot is
@@ -370,6 +395,31 @@ export class BotCallbackService {
       });
     } catch (error) {
       log('recordWakeOutcome failed: %O', error);
+    }
+  }
+
+  private async recordDeliveredReplyMessageIds(
+    body: BotCallbackBody,
+    messageIds: string[],
+    workspaceId?: string | null,
+  ): Promise<void> {
+    if (!body.topicId || !body.userId || messageIds.length === 0) return;
+    try {
+      const messageModel = new MessageModel(
+        this.db,
+        body.userId,
+        body.workspaceId ?? workspaceId ?? undefined,
+      );
+      await messageModel.recordDeliveredBotMessageIds({
+        messageIds,
+        operationId: body.operationId,
+        topicId: body.topicId,
+      });
+    } catch (error) {
+      console.error(
+        `[BotCallbackService] failed to record delivered platform message IDs (topicId=${body.topicId}):`,
+        error,
+      );
     }
   }
 
@@ -649,7 +699,8 @@ export class BotCallbackService {
     strictDelivery = false,
     deliveredChunkCount = 0,
     onChunkDelivered?: (deliveredChunkCount: number) => Promise<void>,
-  ): Promise<BotNoReplyResult | undefined> {
+    workspaceId?: string | null,
+  ): Promise<{ noReply?: BotNoReplyResult }> {
     const {
       reason,
       lastAssistantContent,
@@ -682,7 +733,7 @@ export class BotCallbackService {
       );
       const errorText = client.formatMarkdown?.(errorBody) ?? errorBody;
       if (deliveredChunkCount < 1) {
-        const delivered = await this.deliverFirstChunk(
+        const first = await this.deliverFirstChunk(
           messenger,
           progressMessageId,
           errorText,
@@ -690,13 +741,13 @@ export class BotCallbackService {
           undefined,
           strictDelivery,
         );
-        if (delivered) await onChunkDelivered?.(1);
+        if (first.delivered) await onChunkDelivered?.(1);
       }
-      return;
+      return {};
     }
 
     if (reason === 'interrupted') {
-      if (deliveredChunkCount >= 1) return;
+      if (deliveredChunkCount >= 1) return {};
       const stoppedText = renderStopped(errorMessage, replyLocale);
       try {
         await messenger.createMessage(stoppedText);
@@ -705,7 +756,7 @@ export class BotCallbackService {
         if (strictDelivery) throw error;
         log('handleCompletion: failed to send interrupted message: %O', error);
       }
-      return;
+      return {};
     }
 
     // A follow-up wake the agent chose not to answer is a result, not a fault: nothing is posted,
@@ -722,7 +773,7 @@ export class BotCallbackService {
         operationId,
         body.platformThreadId,
       );
-      return noReply;
+      return { noReply };
     }
 
     // Skip only when there's nothing at all to send. An image/file-only reply
@@ -746,7 +797,7 @@ export class BotCallbackService {
         `[BotCallbackService] completion had no lastAssistantContent and no attachments, skipping reply (operationId=${operationId}, topicId=${body.topicId}, thread=${body.platformThreadId})`,
       );
       if (strictDelivery) throw new Error('Creator callback completed without deliverable content');
-      return;
+      return {};
     }
 
     const stats: UsageStats = {
@@ -768,7 +819,7 @@ export class BotCallbackService {
       if (chunks.length === 0) {
         log('handleCompletion: all chunks empty after formatting, skipping send');
         // Even with no text we still want to deliver the attachments.
-        if (!hasAttachments) return;
+        if (!hasAttachments) return {};
         chunks = [''];
       }
     } else {
@@ -779,34 +830,50 @@ export class BotCallbackService {
     // the same image/file once per chunk.
     const lastIndex = chunks.length - 1;
     const firstChunkAttachments = lastIndex === 0 ? attachments : undefined;
+    const shouldRecordReceipts = Boolean(client.fetchConversationContext);
+    const deliveredMessageIds: string[] = [];
 
-    if (deliveredChunkCount < 1) {
-      const delivered = await this.deliverFirstChunk(
-        messenger,
-        progressMessageId,
-        chunks[0],
-        canEdit,
-        firstChunkAttachments,
-        strictDelivery,
-      );
-      if (delivered) await onChunkDelivered?.(1);
-    }
-    // Each remaining chunk gets its own try/catch so a single transient failure
-    // (rate-limit, network blip) doesn't drop everything that follows.
-    for (let i = Math.max(1, deliveredChunkCount); i < chunks.length; i++) {
-      try {
-        const isLast = i === lastIndex;
-        await messenger.createMessage(
-          isLast && attachments?.length ? { attachments, content: chunks[i] } : chunks[i],
+    try {
+      if (deliveredChunkCount < 1) {
+        const first = await this.deliverFirstChunk(
+          messenger,
+          progressMessageId,
+          chunks[0],
+          canEdit,
+          firstChunkAttachments,
+          strictDelivery,
         );
-        await onChunkDelivered?.(i + 1);
-      } catch (error) {
-        if (strictDelivery) throw error;
-        console.error(
-          `[BotCallbackService] failed to send reply chunk ${i}/${lastIndex} (thread=${body.platformThreadId}): ${describePlatformError(error)}`,
-        );
+        if (first.delivered) {
+          if (shouldRecordReceipts) deliveredMessageIds.push(...first.messageIds);
+          await onChunkDelivered?.(1);
+        }
+      }
+      // Each remaining chunk gets its own try/catch so a single transient failure
+      // (rate-limit, network blip) doesn't drop everything that follows.
+      for (let i = Math.max(1, deliveredChunkCount); i < chunks.length; i++) {
+        try {
+          const isLast = i === lastIndex;
+          const receipt = await messenger.createMessage(
+            isLast && attachments?.length ? { attachments, content: chunks[i] } : chunks[i],
+          );
+          if (shouldRecordReceipts) deliveredMessageIds.push(...collectDeliveryMessageIds(receipt));
+          await onChunkDelivered?.(i + 1);
+        } catch (error) {
+          if (strictDelivery) throw error;
+          console.error(
+            `[BotCallbackService] failed to send reply chunk ${i}/${lastIndex} (thread=${body.platformThreadId}): ${describePlatformError(error)}`,
+          );
+        }
+      }
+    } finally {
+      // Persist any receipts already accepted by the platform even when a later
+      // chunk throws under `strictDelivery`, so retries skipping earlier chunks
+      // do not lose their outbound message IDs.
+      if (shouldRecordReceipts && deliveredMessageIds.length > 0 && body.topicId && body.userId) {
+        await this.recordDeliveredReplyMessageIds(body, deliveredMessageIds, workspaceId);
       }
     }
+    return {};
   }
 
   /**
@@ -822,13 +889,13 @@ export class BotCallbackService {
     canEdit: boolean,
     attachments?: BotMessageAttachment[],
     strictDelivery = false,
-  ): Promise<boolean> {
+  ): Promise<{ delivered: boolean; messageIds: string[] }> {
     const payload = attachments && attachments.length > 0 ? { attachments, content: text } : text;
 
     let editAttemptedAndFailed = false;
     if (canEdit && progressMessageId) {
       try {
-        await messenger.editMessage(progressMessageId, payload);
+        const receipt = await messenger.editMessage(progressMessageId, payload);
         // Positive delivery record (console, not debug): "we sent it and the
         // platform accepted it" must be provable from production logs alone —
         // burned days on inferring delivery from the absence of
@@ -837,14 +904,17 @@ export class BotCallbackService {
         console.info(
           `[BotCallbackService] completion reply delivered via editMessage (message=${progressMessageId})`,
         );
-        return true;
+        return {
+          delivered: true,
+          messageIds: collectDeliveryMessageIds(receipt, progressMessageId),
+        };
       } catch (error) {
         editAttemptedAndFailed = true;
         log('handleCompletion: editMessage failed, falling back to createMessage: %O', error);
       }
     }
     try {
-      await messenger.createMessage(payload);
+      const receipt = await messenger.createMessage(payload);
       console.info('[BotCallbackService] completion reply delivered via createMessage');
       if (editAttemptedAndFailed && progressMessageId) {
         await messenger.deleteMessage?.(progressMessageId).catch((err) => {
@@ -854,7 +924,7 @@ export class BotCallbackService {
           );
         });
       }
-      return true;
+      return { delivered: true, messageIds: collectDeliveryMessageIds(receipt) };
     } catch (error) {
       // Last resort failed — the reply is lost. console (not debug) so the
       // "agent ran but no reply appeared" class of failures
@@ -863,7 +933,7 @@ export class BotCallbackService {
         `[BotCallbackService] createMessage fallback failed, reply lost: ${describePlatformError(error)}`,
       );
       if (strictDelivery) throw error;
-      return false;
+      return { delivered: false, messageIds: [] };
     }
   }
 

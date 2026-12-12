@@ -1,5 +1,6 @@
 import {
   type AgentState,
+  applyEphemeralUserMessage,
   hasNonPersistedMessage,
   omitToolWorkRegistration,
 } from '@lobechat/agent-runtime';
@@ -184,7 +185,7 @@ export async function refreshMessagesFromDB(
   const dbMessages = await deps.queryMessagesFromDB(state);
 
   const { flatList } = parse(dbMessages, undefined, { threadId: state.origin?.threadId });
-  return flatList as AgentState['messages'];
+  return applyEphemeralUserMessage(flatList, state) as AgentState['messages'];
 }
 
 /**
@@ -324,7 +325,7 @@ export async function queryStepEntryMessages(
           : messages;
         const { flatList } = parse(resolved, undefined, { threadId: state.origin?.threadId });
         if (flatList.length > 0) {
-          state.messages = flatList as AgentState['messages'];
+          state.messages = applyEphemeralUserMessage(flatList, state) as AgentState['messages'];
           delete state.messagesStale;
         }
       } catch (error) {

@@ -61,6 +61,7 @@ export interface StartOperationInput {
   disabledPluginIds?: string[];
   discordContext?: any;
   enableExpertise: boolean;
+  ephemeralUserMessage?: InternalExecAgentParams['ephemeralUserMessage'];
   evalContext?: InternalExecAgentParams['evalContext'];
   evalRuntime?: InternalExecAgentParams['evalRuntime'];
   hooks?: InternalExecAgentParams['hooks'];
@@ -124,6 +125,7 @@ export const startOperation = async (
     deviceAccessReason,
     model,
     parentMessageId,
+    prompt,
     provider,
     resolvedAgentId,
     shareGate,
@@ -149,6 +151,7 @@ export const startOperation = async (
     disabledPluginIds,
     discordContext,
     enableExpertise,
+    ephemeralUserMessage,
     additionalContexts,
     evalContext,
     evalRuntime,
@@ -382,6 +385,8 @@ export const startOperation = async (
       runtimePrompt,
       toolChoice,
       enableExpertise,
+      ephemeralUserMessage,
+      ...(ephemeralUserMessage ? { ephemeralUserPromptCleanContent: prompt } : undefined),
       initialLlmCalls,
       initialStepCount,
       ...(providedApprovalResolutionRequestId && approvalSourceOperationId

@@ -3,6 +3,7 @@ import type { BotSenderMetadata, BotWakeKind, ChatTopicBotContext } from '@lobec
 import type { Message, SentMessage, Thread } from 'chat';
 import debug from 'debug';
 
+import { MessageModel } from '@/database/models/message';
 import { TopicModel } from '@/database/models/topic';
 import { isAbortError } from '@/server/services/agentRuntime/abort';
 import type { AiAgentService } from '@/server/services/aiAgent';
@@ -11,6 +12,7 @@ import { getMessageGatewayClient } from '@/server/services/gateway/MessageGatewa
 import { SystemAgentService } from '@/server/services/systemAgent';
 
 import { createBotCompletionWebhook } from '../createBotCompletionHook';
+import { getOriginMessageId } from '../mergeMessages';
 import { recordNoReplyLabel } from '../noReplyLabel';
 import type { BotReactionMode, BotReplyLocale, PlatformClient } from '../platforms';
 import {
@@ -60,6 +62,7 @@ export async function executeWithHooksLocalMode(
     channelContext?: DiscordChannelContext;
     client?: PlatformClient;
     displayToolCalls?: boolean;
+    ephemeralUserMessage?: string;
     files?: any;
     gatewayConnectionId?: string;
     progressMessage?: SentMessage;
@@ -93,6 +96,7 @@ export async function executeWithHooksLocalMode(
     channelContext,
     client,
     displayToolCalls,
+    ephemeralUserMessage,
     files,
     prompt,
     reactionMode = DEFAULT_BOT_REACTION_MODE,
@@ -156,6 +160,7 @@ export async function executeWithHooksLocalMode(
     }, EXECUTION_TIMEOUT);
 
     let resolvedTopicId = topicId ?? '';
+    let resolvedAssistantMessageId = '';
 
     const getElapsedMs = () => (operationStartTime > 0 ? Date.now() - operationStartTime : 0);
 
@@ -175,6 +180,7 @@ export async function executeWithHooksLocalMode(
                 thread: channelContext.thread,
               }
             : undefined,
+          ...(ephemeralUserMessage ? { ephemeralUserMessage } : undefined),
           files,
           hooks: [
             {
@@ -408,22 +414,59 @@ export async function executeWithHooksLocalMode(
                         ? { attachments: lastChunkAttachments!, markdown: chunk }
                         : { markdown: chunk };
 
+                    const deliveredMessageIds: string[] = [];
+                    const recordSentId = (sent: { id?: string } | undefined) => {
+                      const rawId = sent?.id?.trim();
+                      if (!rawId) return;
+                      const originId = getOriginMessageId({ id: rawId }).trim();
+                      if (originId) deliveredMessageIds.push(originId);
+                    };
+
                     try {
                       if (progressMessage) {
                         if (chunks[0] !== lastProgressText) {
-                          await progressMessage.edit(buildPostable(chunks[0], 0));
+                          const edited = await progressMessage.edit(buildPostable(chunks[0], 0));
                           lastProgressText = chunks[0];
+                          recordSentId(edited ?? progressMessage);
+                        } else {
+                          recordSentId(progressMessage);
                         }
                         for (let i = 1; i < chunks.length; i++) {
-                          await thread.post(buildPostable(chunks[i], i));
+                          recordSentId(await thread.post(buildPostable(chunks[i], i)));
                         }
                       } else {
                         for (let i = 0; i < chunks.length; i++) {
-                          await thread.post(buildPostable(chunks[i], i));
+                          recordSentId(await thread.post(buildPostable(chunks[i], i)));
                         }
                       }
                     } catch (error) {
                       log('executeWithCallback[local]: failed to send final message: %O', error);
+                    }
+
+                    const effectiveTopicId = resolvedTopicId || topicId;
+                    if (
+                      client?.fetchConversationContext &&
+                      deliveredMessageIds.length > 0 &&
+                      effectiveTopicId
+                    ) {
+                      try {
+                        const messageModel = new MessageModel(
+                          deps.db,
+                          deps.userId,
+                          deps.workspaceId,
+                        );
+                        await messageModel.recordDeliveredBotMessageIds({
+                          assistantMessageId: resolvedAssistantMessageId || undefined,
+                          messageIds: deliveredMessageIds,
+                          operationId: event.operationId,
+                          topicId: effectiveTopicId,
+                        });
+                      } catch (error) {
+                        console.error(
+                          `[AgentBridgeService] failed to record delivered local reply IDs (topicId=${effectiveTopicId}):`,
+                          error,
+                        );
+                      }
                     }
 
                     log(
@@ -502,6 +545,7 @@ export async function executeWithHooksLocalMode(
       )
       .then(async (result) => {
         resolvedTopicId = result.topicId;
+        resolvedAssistantMessageId = result.assistantMessageId ?? '';
         operationStartTime = new Date(result.createdAt).getTime();
 
         if (!result.success) {

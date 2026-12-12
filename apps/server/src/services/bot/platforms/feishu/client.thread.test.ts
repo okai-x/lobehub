@@ -324,10 +324,23 @@ describe('FeishuClient thread isolation & idle expiry', () => {
         ],
         content: '',
       }),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({ messageId: 'om_media_2', messageIds: ['om_media_2'] });
 
     expect(order).toEqual(['deliver', 'delete']);
     expect(mockDeleteMessage).toHaveBeenCalledWith('om_progress');
     expect(mockReplyMessageWithMsgType).toHaveBeenCalledTimes(1);
+  });
+
+  it('wires fetchConversationContext on both webhook and websocket clients (skipping P2P DMs)', async () => {
+    for (const mode of ['webhook', 'websocket'] as const) {
+      const client = createClient(mode);
+      expect(typeof client.fetchConversationContext).toBe('function');
+      const result = await client.fetchConversationContext!({
+        excludedMessageIds: new Set(),
+        platformThreadId: 'feishu:p2p:oc_dm_1',
+        upToTimestampMs: 1_700_000_000_000,
+      });
+      expect(result).toEqual({ hasHistoryAccess: true });
+    }
   });
 });

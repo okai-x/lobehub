@@ -167,7 +167,11 @@ describe('sendFeishuAttachments', () => {
       },
     );
 
-    expect(result).toEqual({ delivered: 2, failures: [] });
+    expect(result).toEqual({
+      delivered: 2,
+      failures: [],
+      messageIds: ['m-reply-ok', 'm-reply-ok'],
+    });
     expect(api.sendMessageWithMsgType).not.toHaveBeenCalled();
     expect(api.replyMessageWithMsgType).toHaveBeenNthCalledWith(
       1,

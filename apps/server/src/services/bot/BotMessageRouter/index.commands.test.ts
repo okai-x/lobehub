@@ -362,7 +362,7 @@ describe('BotMessageRouter', () => {
       // topicId cleared via replace, toolMode carried over, channelContext
       // intentionally dropped (same as before this feature).
       expect(thread.setState).toHaveBeenCalledWith(
-        { toolMode: 'chat', topicId: undefined },
+        { historyResetAtMs: expect.any(Number), toolMode: 'chat', topicId: undefined },
         { replace: true },
       );
     });

@@ -27,6 +27,8 @@ export interface FeishuIdentityContext {
   currentAgentName?: string | null;
   db?: LobeChatDatabase;
   platform: 'feishu' | 'lark';
+  /** Optional deadline signal; aborted lookups degrade to raw IDs without poisoning caches. */
+  signal?: AbortSignal;
   userId?: string;
   workspaceId?: string | null;
 }
@@ -117,12 +119,34 @@ function harvestMentions(
   }
 }
 
+const isAbortSignalError = (error: unknown, signal?: AbortSignal): boolean =>
+  Boolean(signal?.aborted) || (error instanceof Error && error.name === 'AbortError');
+
+const awaitWithAbort = <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | undefined> => {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.resolve(undefined);
+  return new Promise<T | undefined>((resolve, reject) => {
+    const onAbort = () => resolve(undefined);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+};
+
 async function populateFromChatRoster(
   context: FeishuIdentityContext,
   neededOpenIds: ReadonlySet<string>,
 ): Promise<void> {
-  const { api, applicationId, chatId, platform } = context;
-  if (!chatId || !applicationId || neededOpenIds.size === 0) return;
+  const { api, applicationId, chatId, platform, signal } = context;
+  if (!chatId || !applicationId || neededOpenIds.size === 0 || signal?.aborted) return;
   if (typeof api.listChatMembers !== 'function') return;
 
   const key = chatRosterKey(platform, applicationId, chatId);
@@ -147,9 +171,11 @@ async function populateFromChatRoster(
   };
 
   while (true) {
+    if (signal?.aborted) return;
     const inflight = rosterInflight.get(key);
     if (inflight) {
-      await inflight;
+      await awaitWithAbort(inflight, signal);
+      if (signal?.aborted) return;
     }
 
     const current = chatRosterCache.get(key);
@@ -180,6 +206,7 @@ async function populateFromChatRoster(
         const page = await api.listChatMembers(chatId, {
           pageSize: CHAT_ROSTER_PAGE_SIZE,
           pageToken,
+          ...(signal ? { signal } : undefined),
         });
         for (const member of page.items) {
           if (member?.member_id && member?.name) {
@@ -191,6 +218,9 @@ async function populateFromChatRoster(
         base.pageToken = page.pageToken;
         chatRosterCache.set(key, base, CHAT_ROSTER_TTL_SECONDS);
       } catch (error) {
+        if (isAbortSignalError(error, signal)) {
+          return;
+        }
         if (isLarkRosterPermissionError(error)) {
           chatRosterCache.set(
             key,
@@ -226,12 +256,13 @@ async function populateFromChatRoster(
 }
 
 async function resolveHumanOpenId(openId: string, context: FeishuIdentityContext): Promise<string> {
-  const { api, applicationId, platform } = context;
+  const { api, applicationId, platform, signal } = context;
   if (!openId) return 'Unknown';
+  if (signal?.aborted) return openId;
   if (!applicationId) {
     if (typeof api.getUserInfo !== 'function') return openId;
     try {
-      const info = await api.getUserInfo(openId);
+      const info = await api.getUserInfo(openId, signal ? { signal } : undefined);
       return info?.name || openId;
     } catch {
       return openId;
@@ -251,18 +282,19 @@ async function resolveHumanOpenId(openId: string, context: FeishuIdentityContext
 
   const existingInflight = userInfoInflight.get(key);
   if (existingInflight) {
-    return (await existingInflight) || openId;
+    return (await awaitWithAbort(existingInflight, signal)) || openId;
   }
 
   const task = (async (): Promise<string | undefined> => {
     try {
-      const info = await api.getUserInfo(openId);
+      const info = await api.getUserInfo(openId, signal ? { signal } : undefined);
       if (info?.name) {
         humanNameCache.set(key, { found: true, name: info.name }, HUMAN_TTL_SECONDS);
         return info.name;
       }
       return undefined;
     } catch (error) {
+      if (isAbortSignalError(error, signal)) return undefined;
       const code = larkErrorCode(error);
       const msg = error instanceof Error ? error.message : String(error);
       if (code === 99_991_672 || msg.includes('Access denied')) {
@@ -277,7 +309,7 @@ async function resolveHumanOpenId(openId: string, context: FeishuIdentityContext
   })();
 
   userInfoInflight.set(key, task);
-  return (await task) || openId;
+  return (await awaitWithAbort(task, signal)) || openId;
 }
 
 async function resolveCallerVisibility(

@@ -622,6 +622,10 @@ export interface OperationCreationParams {
   discordContext?: any;
   /** Whether ContextEngine may inject the operation expertise snapshot. */
   enableExpertise?: boolean;
+  /** Per-turn ephemeral user-message override presented to the LLM across steps; see `AgentState.ephemeralUserMessage`. */
+  ephemeralUserMessage?: string;
+  /** Clean persisted user prompt paired with `ephemeralUserMessage` for client state projection scrubbing. */
+  ephemeralUserPromptCleanContent?: string;
   /** Evaluation prompt data consumed by Context Engine. */
   evalContext?: EvalContext;
   /** Evaluation execution controls consumed by Agent Runtime. */

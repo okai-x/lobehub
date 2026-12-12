@@ -6,7 +6,7 @@ import type {
   UpdateMessageParams,
 } from '@lobechat/types';
 import { runTimedSinkStage as runTimedStage } from '@lobechat/utils';
-import { and, eq, inArray, type SQL, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, type SQL, sql } from 'drizzle-orm';
 
 import { clampToolIdentifier } from '@/utils/clampToolIdentifier';
 import { merge } from '@/utils/merge';
@@ -657,5 +657,71 @@ export class MessageWriteMutations extends MessageScope {
         ...(usageToWrite && { usage: usageToWrite }),
       })
       .where(and(eq(messages.id, id), this.ownership()));
+  };
+
+  /**
+   * Stamp delivered outbound platform message IDs (e.g. Feishu `om_xxx`) onto
+   * the assistant message row for a completed bot turn so subsequent turns can
+   * deduplicate the bot's own replies by exact ID rather than DB timestamps.
+   */
+  recordDeliveredBotMessageIds = async ({
+    assistantMessageId,
+    messageIds,
+    operationId,
+    topicId,
+  }: {
+    assistantMessageId?: string;
+    messageIds: string[];
+    operationId?: string;
+    topicId: string;
+  }): Promise<void> => {
+    const normalized = [...new Set(messageIds.map((id) => id.trim()).filter(Boolean))];
+    if (normalized.length === 0 || !topicId) return;
+
+    let targetId = assistantMessageId?.trim() || undefined;
+    if (!targetId) {
+      const targetRows = await this.db
+        .select({ id: messages.id })
+        .from(messages)
+        .where(
+          and(
+            this.ownership(),
+            eq(messages.topicId, topicId),
+            isNull(messages.threadId),
+            eq(messages.role, 'assistant'),
+            ...(operationId ? [sql`${messages.metadata}->>'operationId' = ${operationId}`] : []),
+          ),
+        )
+        .orderBy(desc(messages.createdAt), desc(messages.id))
+        .limit(1);
+      targetId = targetRows[0]?.id;
+    }
+
+    if (!targetId) return;
+
+    // Single atomic JSONB merge so concurrent chunk/retry receipts on the same
+    // assistant row never overwrite each other.
+    await this.db
+      .update(messages)
+      .set({
+        metadata: sql`jsonb_set(
+          coalesce(${messages.metadata}, '{}'::jsonb),
+          '{deliveredPlatformMessageIds}',
+          (
+            SELECT coalesce(jsonb_agg(val), '[]'::jsonb)
+            FROM (
+              SELECT elem AS val
+              FROM jsonb_array_elements_text(
+                coalesce(${messages.metadata}->'deliveredPlatformMessageIds', '[]'::jsonb)
+              ) AS elem
+              UNION
+              SELECT elem AS val
+              FROM jsonb_array_elements_text(${JSON.stringify(normalized)}::jsonb) AS elem
+            ) AS merged
+          ),
+          true
+        )`,
+      })
+      .where(and(eq(messages.id, targetId), this.ownership()));
   };
 }

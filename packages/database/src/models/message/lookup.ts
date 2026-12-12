@@ -453,6 +453,69 @@ export class MessageLookupQueries extends MessageScope {
     return result as DBMessageItem[];
   };
 
+  /**
+   * Read persisted bot platform message IDs for a reused topic using a narrow
+   * SQL projection bounded to the newest 120 stamped main-thread rows:
+   * - Filters strictly to rows carrying `metadata->'botSender'` or
+   *   `metadata->'deliveredPlatformMessageIds'` before applying `LIMIT 120`,
+   *   so ordinary Web UI messages in the same topic never evict bot receipts.
+   * - Relies purely on exact platform message IDs (never timestamp cutoffs),
+   *   so multi-step intermediate tool-call assistant rows never suppress
+   *   unrelated out-of-band self posts.
+   */
+  findBotTopicContextBounds = async (
+    topicId: string,
+  ): Promise<{
+    persistedPlatformMessageIds: string[];
+  }> => {
+    const BOT_TOPIC_CONTEXT_BOUNDS_LIMIT = 120;
+    const rows = await this.db
+      .select({
+        botSenderMessageId: sql<
+          string | null
+        >`${messages.metadata}->'botSender'->>'platformMessageId'`,
+        botSenderMessageIds: sql<unknown>`${messages.metadata}->'botSender'->'platformMessageIds'`,
+        deliveredMessageIds: sql<unknown>`${messages.metadata}->'deliveredPlatformMessageIds'`,
+      })
+      .from(messages)
+      .where(
+        and(
+          this.ownership(),
+          eq(messages.topicId, topicId),
+          isNull(messages.threadId),
+          inArray(messages.role, ['user', 'assistant']),
+          or(
+            sql`${messages.metadata}->'botSender' IS NOT NULL`,
+            sql`${messages.metadata}->'deliveredPlatformMessageIds' IS NOT NULL`,
+          ),
+        ),
+      )
+      .orderBy(desc(messages.createdAt), desc(messages.id))
+      .limit(BOT_TOPIC_CONTEXT_BOUNDS_LIMIT);
+
+    const persistedIds = new Set<string>();
+
+    for (const row of rows) {
+      if (Array.isArray(row.botSenderMessageIds)) {
+        for (const id of row.botSenderMessageIds) {
+          if (typeof id === 'string' && id) persistedIds.add(id);
+        }
+      }
+      if (typeof row.botSenderMessageId === 'string' && row.botSenderMessageId) {
+        persistedIds.add(row.botSenderMessageId);
+      }
+      if (Array.isArray(row.deliveredMessageIds)) {
+        for (const id of row.deliveredMessageIds) {
+          if (typeof id === 'string' && id) persistedIds.add(id);
+        }
+      }
+    }
+
+    return {
+      persistedPlatformMessageIds: [...persistedIds],
+    };
+  };
+
   findMessageQueriesById = async (messageId: string) => {
     const result = await this.db
       .select({

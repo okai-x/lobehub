@@ -31,7 +31,7 @@ export function larkErrorCode(error: unknown): number | undefined {
   if (jsonCode) return Number(jsonCode[1]);
   const apiFailed = /failed:\s*(?:\d{3}\s+)?(\d{4,})\b/.exec(message);
   if (apiFailed) return Number(apiFailed[1]);
-  const standalone = /\b(99991672|230027|230110|232033|41050)\b/.exec(message);
+  const standalone = /\b(99991672|230027|230073|230110|232033|41050)\b/.exec(message);
   if (standalone) return Number(standalone[1]);
   return undefined;
 }
@@ -150,6 +150,7 @@ export class LarkApiClient {
       endTime?: string;
       pageSize?: number;
       pageToken?: string;
+      signal?: AbortSignal;
       sortType?: 'ByCreateTimeAsc' | 'ByCreateTimeDesc';
       startTime?: string;
     },
@@ -167,7 +168,12 @@ export class LarkApiClient {
       if (options?.endTime) params.set('end_time', options.endTime);
     }
 
-    const data = await this.call('GET', `/im/v1/messages?${params.toString()}`, {});
+    const data = await this.call(
+      'GET',
+      `/im/v1/messages?${params.toString()}`,
+      {},
+      options?.signal,
+    );
     return {
       hasMore: data.data.has_more,
       items: data.data.items || [],
@@ -215,7 +221,7 @@ export class LarkApiClient {
 
   async listChatMembers(
     chatId: string,
-    options?: { pageSize?: number; pageToken?: string },
+    options?: { pageSize?: number; pageToken?: string; signal?: AbortSignal },
   ): Promise<{
     hasMore: boolean;
     items: Array<{ member_id: string; name: string }>;
@@ -225,7 +231,12 @@ export class LarkApiClient {
     if (options?.pageSize) params.set('page_size', String(options.pageSize));
     if (options?.pageToken) params.set('page_token', options.pageToken);
 
-    const data = await this.call('GET', `/im/v1/chats/${chatId}/members?${params.toString()}`, {});
+    const data = await this.call(
+      'GET',
+      `/im/v1/chats/${chatId}/members?${params.toString()}`,
+      {},
+      options?.signal,
+    );
     return {
       hasMore: Boolean(data.data?.has_more),
       items: Array.isArray(data.data?.items) ? data.data.items : [],
@@ -283,7 +294,10 @@ export class LarkApiClient {
     return null;
   }
 
-  async getUserInfo(openId: string): Promise<{ name?: string } | null> {
+  async getUserInfo(
+    openId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ name?: string } | null> {
     const userIdType = openId.startsWith('ou_')
       ? 'open_id'
       : openId.startsWith('on_')
@@ -294,6 +308,7 @@ export class LarkApiClient {
       'GET',
       `/contact/v3/users/${openId}?user_id_type=${userIdType}`,
       {},
+      options?.signal,
     );
     const user = data.data?.user;
     if (!user) return null;
@@ -486,7 +501,7 @@ export class LarkApiClient {
   // Auth
   // ------------------------------------------------------------------
 
-  async getTenantAccessToken(): Promise<string> {
+  async getTenantAccessToken(signal?: AbortSignal): Promise<string> {
     if (this.cachedToken && Date.now() < this.tokenExpiresAt) {
       return this.cachedToken;
     }
@@ -495,6 +510,7 @@ export class LarkApiClient {
       body: JSON.stringify({ app_id: this.appId, app_secret: this.appSecret }),
       headers: { 'Content-Type': 'application/json' },
       method: 'POST',
+      ...(signal ? { signal } : undefined),
     });
 
     if (!response.ok) {
@@ -582,8 +598,13 @@ export class LarkApiClient {
     }
   }
 
-  private async call(method: string, path: string, body: Record<string, unknown>): Promise<any> {
-    const token = await this.getTenantAccessToken();
+  private async call(
+    method: string,
+    path: string,
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<any> {
+    const token = await this.getTenantAccessToken(signal);
     const url = `${this.baseUrl}${path}`;
 
     const init: RequestInit = {
@@ -592,6 +613,7 @@ export class LarkApiClient {
         'Content-Type': 'application/json',
       },
       method,
+      ...(signal ? { signal } : undefined),
     };
 
     if (method !== 'GET' && method !== 'DELETE') {

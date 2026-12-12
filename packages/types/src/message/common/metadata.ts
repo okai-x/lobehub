@@ -454,6 +454,7 @@ export const BotSenderMetadataSchema = z.object({
   fullName: z.string().optional(),
   id: z.string(),
   platform: z.string(),
+  platformMessageIds: z.array(z.string()).optional(),
   username: z.string().optional(),
 });
 
@@ -472,6 +473,11 @@ export interface BotSenderMetadata {
   id: string;
   /** Bot platform identifier, e.g. `feishu`, `discord`. */
   platform: string;
+  /**
+   * Normalized origin platform message IDs behind this inbound turn
+   * (includes merged burst source messages and `:replay:`-stripped deferred turns).
+   */
+  platformMessageIds?: string[];
   /** Platform handle when distinct from the display name. */
   username?: string;
 }
@@ -480,6 +486,7 @@ export const MessageMetadataSchema = ModelUsageSchema.merge(ModelPerformanceSche
   contextReplay: ContextReplaySnapshotSchema.optional(),
   conversationMode: z.enum(['agent', 'chat']).optional(),
   botSender: BotSenderMetadataSchema.optional(),
+  deliveredPlatformMessageIds: z.array(z.string()).optional(),
   externalOrigin: ExternalOriginMetadataSchema.optional(),
   agentDispatch: AgentDispatchMetadataSchema.optional(),
   agentSender: AgentSenderMetadataSchema.optional(),
@@ -680,6 +687,12 @@ export interface MessageMetadata {
   copied?: boolean;
   /** @deprecated use the top-level message `usage` field instead */
   cost?: number;
+  /**
+   * Platform message IDs delivered outbound for this assistant reply (e.g.
+   * Feishu `om_xxx` IDs from `createMessage` / `editMessage`), used to exclude
+   * the bot's own prior replies from stateless group context windows.
+   */
+  deliveredPlatformMessageIds?: string[];
   /** @deprecated use `metadata.performance` instead */
   duration?: number;
   /**

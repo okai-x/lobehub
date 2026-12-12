@@ -1,13 +1,43 @@
 import type { Message, Thread } from 'chat';
 import debug from 'debug';
 
+import { MessageModel } from '@/database/models/message';
+import type { LobeChatDatabase } from '@/database/type';
 import type { AttachmentSource } from '@/server/services/aiAgent/ingestAttachment';
 
-import { getSourceMessages } from '../mergeMessages';
-import type { PlatformClient } from '../platforms';
+import { getOriginMessageId, getSourceMessages } from '../mergeMessages';
+import type { InboundConversationContextResult, PlatformClient } from '../platforms';
 import type { DiscordChannelContext, ThreadState } from './types';
 
 const log = debug('lobe-server:bot:agent-bridge');
+const contextTelemetry = debug('lobe-server:bot:conversation-context');
+
+const DEFAULT_CONVERSATION_CONTEXT_TIMEOUT_MS = 2500;
+
+const raceWithDeadline = <T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<{ aborted: true } | { aborted: false; value: T }> => {
+  if (signal.aborted) return Promise.resolve({ aborted: true });
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve({ aborted: true });
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(signal.aborted ? { aborted: true } : { aborted: false, value });
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        if (signal.aborted) {
+          resolve({ aborted: true });
+          return;
+        }
+        reject(error);
+      },
+    );
+  });
+};
 
 /**
  * Fetch channel context from the Chat SDK adapter.
@@ -132,4 +162,175 @@ export async function resolveFiles(
     files,
     ...(warnings.length > 0 ? { warnings } : {}),
   };
+}
+
+const parseTimestampMs = (value: unknown): number | undefined => {
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) && ms > 0 ? ms : undefined;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric) && numeric > 0) return numeric;
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  }
+  return undefined;
+};
+
+/**
+ * Derive the inclusive upper timestamp bound (`upToTimestampMs`) for stateless
+ * group context lookup from the newest source message of this turn.
+ */
+export function resolveTriggerTimestampMs(message: Message): number {
+  let maxMs: number | undefined;
+  for (const source of getSourceMessages(message)) {
+    const raw = (source as { raw?: Record<string, unknown> }).raw;
+    const candidate =
+      parseTimestampMs(raw?.create_time) ??
+      parseTimestampMs((source as { metadata?: { dateSent?: unknown } }).metadata?.dateSent) ??
+      parseTimestampMs((source as { createdAt?: unknown }).createdAt);
+    if (candidate !== undefined && (maxMs === undefined || candidate > maxMs)) {
+      maxMs = candidate;
+    }
+  }
+  return maxMs ?? Date.now();
+}
+
+/**
+ * Load a stateless, trigger-bounded window of recent conversation messages for
+ * group chats (skipping DMs) after `resolveFiles` has hydrated any quoted parent
+ * messages onto `source.raw.referenced_message`.
+ *
+ * Enforces a single top-level cancellable deadline across BOTH the reused-topic
+ * DB lookup and `client.fetchConversationContext` so a stalled database or
+ * platform API never delays the user's reply.
+ */
+export async function loadInboundConversationContext(params: {
+  agentId: string;
+  client?: PlatformClient;
+  db: LobeChatDatabase;
+  historyResetAtMs?: number;
+  platformThreadId?: string;
+  thread: Pick<Thread<ThreadState>, 'isDM'>;
+  timeoutMs?: number;
+  topicId?: string;
+  userId: string;
+  userMessage: Message;
+  workspaceId?: string;
+}): Promise<InboundConversationContextResult | undefined> {
+  const {
+    agentId,
+    client,
+    db,
+    historyResetAtMs,
+    platformThreadId,
+    thread,
+    timeoutMs = DEFAULT_CONVERSATION_CONTEXT_TIMEOUT_MS,
+    topicId,
+    userId,
+    userMessage,
+    workspaceId,
+  } = params;
+
+  if (!client?.fetchConversationContext || !platformThreadId || thread.isDM === true) {
+    return undefined;
+  }
+
+  const excludedMessageIds = new Set<string>();
+  const sources = getSourceMessages(userMessage);
+  for (const source of sources) {
+    if (source.id) {
+      const originId = getOriginMessageId(source).trim();
+      if (originId) excludedMessageIds.add(originId);
+    }
+
+    // Exclude a quoted parent message ONLY when its text was actually hydrated
+    // into `<referenced_message>`; if quote hydration failed, keep it eligible
+    // so the conversation window can still surface it.
+    const raw = (source as { raw?: Record<string, unknown> }).raw;
+    const ref = raw?.referenced_message as { content?: string; id?: string } | undefined;
+    if (ref?.content) {
+      const hydratedId =
+        (typeof ref.id === 'string' && ref.id) ||
+        (typeof raw?.parent_id === 'string' && raw.parent_id) ||
+        undefined;
+      if (hydratedId) excludedMessageIds.add(hydratedId);
+    }
+  }
+
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timeoutHandle = setTimeout(() => {
+    controller.abort(new DOMException('Conversation context lookup timed out', 'AbortError'));
+  }, timeoutMs);
+
+  try {
+    if (topicId) {
+      try {
+        const messageModel = new MessageModel(db, userId, workspaceId);
+        const racedBounds = await raceWithDeadline(
+          messageModel.findBotTopicContextBounds(topicId),
+          controller.signal,
+        );
+        if (racedBounds.aborted) {
+          contextTelemetry('%O', {
+            elapsedMs: Math.max(0, Date.now() - startedAt),
+            messageCount: 0,
+            outcome: 'timeout',
+          });
+          return { hasHistoryAccess: true };
+        }
+        for (const id of racedBounds.value.persistedPlatformMessageIds) {
+          excludedMessageIds.add(id);
+        }
+      } catch (error) {
+        console.error(
+          '[bot:agent-bridge] Failed to read persisted topic context bounds for topic %s:',
+          topicId,
+          error,
+        );
+      }
+    }
+
+    const upToTimestampMs = resolveTriggerTimestampMs(userMessage);
+
+    try {
+      const racedContext = await raceWithDeadline(
+        client.fetchConversationContext({
+          afterTimestampMs: historyResetAtMs,
+          callerAgentId: agentId,
+          db,
+          excludedMessageIds,
+          platformThreadId,
+          signal: controller.signal,
+          upToTimestampMs,
+          userId,
+          workspaceId,
+        }),
+        controller.signal,
+      );
+      if (racedContext.aborted) {
+        contextTelemetry('%O', {
+          elapsedMs: Math.max(0, Date.now() - startedAt),
+          messageCount: 0,
+          outcome: 'timeout',
+        });
+        return { hasHistoryAccess: true };
+      }
+      return racedContext.value;
+    } catch (error) {
+      console.error(
+        '[bot:agent-bridge] fetchConversationContext failed for thread %s:',
+        platformThreadId,
+        error,
+      );
+      return { hasHistoryAccess: true };
+    }
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
 }

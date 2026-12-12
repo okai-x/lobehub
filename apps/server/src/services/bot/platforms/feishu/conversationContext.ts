@@ -1,0 +1,515 @@
+import type { LarkApiClient, LarkWireMessage } from '@lobechat/chat-adapter-feishu';
+import {
+  decodeLarkThreadId,
+  LarkApiError,
+  larkErrorCode,
+  projectLarkRestMessage,
+} from '@lobechat/chat-adapter-feishu';
+import { escapeXmlAttr } from '@lobechat/prompts';
+import debug from 'debug';
+
+import type { InboundConversationContextParams, InboundConversationContextResult } from '../types';
+import { createBoundedMemoryCache } from './boundedMemoryCache';
+import { resolveFeishuMessageAuthors } from './identityDirectory';
+
+const log = debug('bot-platform:feishu:context');
+const telemetry = debug('lobe-server:bot:conversation-context');
+
+const DEFAULT_WINDOW_LIMIT = 15;
+const LIST_MESSAGES_PAGE_SIZE = 30;
+const MAX_CONTEXT_PAGES = 3;
+const DEFAULT_FETCH_TIMEOUT_MS = 2500;
+const MAX_DISPLAY_NAME_CHARS = 120;
+const MAX_MESSAGE_CHARS = 1500;
+const MAX_TOTAL_XML_CHARS = 12_000;
+const PERMISSION_BREAKER_TTL_SECONDS = 10 * 60;
+
+const HISTORY_PERMISSION_ERROR_CODES = new Set([230_027, 230_073, 99_991_672]);
+
+const appPermissionBreaker = createBoundedMemoryCache<true>(200);
+const containerPermissionBreaker = createBoundedMemoryCache<true>(1000);
+
+export const clearFeishuConversationContextCaches = (): void => {
+  appPermissionBreaker.clear();
+  containerPermissionBreaker.clear();
+};
+
+const appBreakerKey = (platform: string, applicationId: string): string =>
+  `${platform}:${applicationId}`;
+
+const containerBreakerKey = (
+  platform: string,
+  applicationId: string,
+  containerId: string,
+): string => `${platform}:${applicationId}:${containerId}`;
+
+const isAppWideGroupHistoryDenial = (error: unknown, code: number): boolean => {
+  if (
+    error instanceof LarkApiError &&
+    error.permissionViolations?.some((violation) => violation.includes('im:message.group_msg'))
+  ) {
+    return true;
+  }
+
+  if (code === 99_991_672) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes('im:message.group_msg')) return true;
+  }
+
+  return false;
+};
+
+const isTimeoutAbort = (error: unknown, signal: AbortSignal): boolean =>
+  signal.aborted || (error instanceof Error && error.name === 'AbortError');
+
+const raceWithAbort = <T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<{ aborted: true } | { aborted: false; value: T }> => {
+  if (signal.aborted) return Promise.resolve({ aborted: true });
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve({ aborted: true });
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(signal.aborted ? { aborted: true } : { aborted: false, value });
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        if (signal.aborted) {
+          resolve({ aborted: true });
+          return;
+        }
+        reject(error);
+      },
+    );
+  });
+};
+
+const clipCodePoints = (text: string, maxChars: number): { text: string; truncated: boolean } => {
+  const codePoints = Array.from(text);
+  if (codePoints.length <= maxChars) return { text, truncated: false };
+  return { text: codePoints.slice(0, maxChars).join(''), truncated: true };
+};
+
+const boundDisplayName = (name: string): string => {
+  const codePoints = Array.from(name);
+  if (codePoints.length <= MAX_DISPLAY_NAME_CHARS) return name;
+  return `${codePoints.slice(0, MAX_DISPLAY_NAME_CHARS - 1).join('')}…`;
+};
+
+const clipBodyToUtf16Budget = (body: string, maxUtf16Length: number): string => {
+  if (maxUtf16Length <= 0) return '';
+  if (body.length <= maxUtf16Length) return body;
+  let result = '';
+  for (const ch of body) {
+    if (result.length + ch.length > maxUtf16Length) break;
+    result += ch;
+  }
+  return result;
+};
+
+export interface FeishuContextMessageEntry {
+  authorId: string;
+  body: string;
+  from: string;
+  id: string;
+  isBot: boolean;
+  isSelf: boolean;
+  replyTo?: string;
+  time: string;
+  truncated: boolean;
+}
+
+export interface RenderedFeishuConversationContext {
+  renderedCount: number;
+  xml?: string;
+}
+
+const defaultBoundaryToken = (): string =>
+  globalThis.crypto.randomUUID().replaceAll('-', '').slice(0, 12);
+
+const createCollisionFreeBoundary = (
+  fragments: readonly string[],
+  nextToken: () => string = defaultBoundaryToken,
+): string => {
+  for (;;) {
+    const boundary = nextToken();
+    if (!fragments.some((fragment) => fragment.includes(boundary))) return boundary;
+  }
+};
+
+const formatChannelMessage = (entry: FeishuContextMessageEntry, boundary: string): string => {
+  const attributes: Array<[string, string | undefined]> = [
+    ['id', entry.id],
+    ['from', entry.from],
+    ['author_id', entry.authorId || undefined],
+    ['type', entry.isBot ? 'agent' : 'user'],
+    ['self', entry.isSelf ? 'true' : undefined],
+    ['reply_to', entry.replyTo || undefined],
+    ['time', entry.time],
+    ['truncated', entry.truncated ? 'true' : undefined],
+    ['boundary', boundary],
+  ];
+
+  const serializedAttrs = attributes
+    .flatMap(([key, value]) => (value === undefined ? [] : `${key}="${escapeXmlAttr(value)}"`))
+    .join(' ');
+
+  return `<channel_message ${serializedAttrs}>\n${entry.body}\n</channel_message boundary="${boundary}">`;
+};
+
+const renderWindow = (
+  entries: readonly FeishuContextMessageEntry[],
+  hasOlder: boolean,
+  boundary: string,
+): string => {
+  const lines = [`<group_conversation_context boundary="${boundary}">`];
+  if (hasOlder) lines.push(`<channel_gap boundary="${boundary}" />`);
+  for (const entry of entries) {
+    lines.push(formatChannelMessage(entry, boundary));
+  }
+  lines.push(`</group_conversation_context boundary="${boundary}">`);
+  return lines.join('\n');
+};
+
+const collectBoundaryCheckFragments = (entries: readonly FeishuContextMessageEntry[]): string[] => {
+  const fragments: string[] = [];
+  for (const entry of entries) {
+    fragments.push(entry.id, entry.from, escapeXmlAttr(entry.from), entry.time, entry.body);
+    if (entry.authorId) fragments.push(entry.authorId);
+    if (entry.replyTo) fragments.push(entry.replyTo);
+  }
+  return fragments;
+};
+
+/**
+ * Render chronological Feishu group context entries into a boundary-fenced XML
+ * block strictly capped at `maxTotalChars` (default 12,000) including all
+ * escaped attributes and wrapper tags. Drops oldest entries and emits
+ * `<channel_gap />` when trimming occurs; returns `{ renderedCount: 0 }` if
+ * even a single entry's empty-body markup exceeds `maxTotalChars`.
+ */
+export function renderFeishuConversationContextXml(
+  entries: readonly FeishuContextMessageEntry[],
+  options: {
+    hasOlder?: boolean;
+    maxTotalChars?: number;
+    nextBoundaryToken?: () => string;
+  } = {},
+): RenderedFeishuConversationContext {
+  if (entries.length === 0) return { renderedCount: 0 };
+
+  const maxTotalChars = options.maxTotalChars ?? MAX_TOTAL_XML_CHARS;
+  const windowEntries = entries.map((entry) => ({
+    ...entry,
+    from: boundDisplayName(entry.from),
+  }));
+  let hasOlder = Boolean(options.hasOlder);
+
+  // Choose the collision-free boundary against all finalized strings so no
+  // user-editable display name or message body can forge a closing tag.
+  const boundary = createCollisionFreeBoundary(
+    collectBoundaryCheckFragments(windowEntries),
+    options.nextBoundaryToken,
+  );
+
+  let xml = renderWindow(windowEntries, hasOlder, boundary);
+
+  while (xml.length > maxTotalChars && windowEntries.length > 1) {
+    windowEntries.shift();
+    hasOlder = true;
+    xml = renderWindow(windowEntries, hasOlder, boundary);
+  }
+
+  // Final strict serialized-size safeguard when only one entry remains.
+  if (xml.length > maxTotalChars && windowEntries.length === 1) {
+    const only = windowEntries[0];
+    const emptyBodyMarkup = renderWindow(
+      [{ ...only, body: '', truncated: true }],
+      hasOlder,
+      boundary,
+    );
+    if (emptyBodyMarkup.length > maxTotalChars) {
+      return { renderedCount: 0 };
+    }
+    const remainingBudget = maxTotalChars - emptyBodyMarkup.length;
+    only.body = clipBodyToUtf16Budget(only.body, remainingBudget);
+    only.truncated = true;
+    xml = renderWindow(windowEntries, hasOlder, boundary);
+    if (xml.length > maxTotalChars) {
+      return { renderedCount: 0 };
+    }
+  }
+
+  return { renderedCount: windowEntries.length, xml };
+}
+
+export interface FeishuConversationContextRuntime {
+  api: LarkApiClient;
+  applicationId: string;
+  platform: 'feishu' | 'lark';
+  /** Cancellable fetch deadline in milliseconds (default 2500ms). */
+  timeoutMs?: number;
+}
+
+type ConversationContextOutcome = 'denied' | 'empty' | 'error' | 'injected' | 'timeout';
+
+const emitTelemetry = (
+  startedAt: number,
+  outcome: ConversationContextOutcome,
+  messageCount: number,
+): void => {
+  telemetry('%O', {
+    elapsedMs: Math.max(0, Date.now() - startedAt),
+    messageCount,
+    outcome,
+  });
+};
+
+/**
+ * Fetch a stateless, trigger-bounded sliding window of recent Feishu/Lark
+ * group or topic-thread messages (`create_time <= upToTimestampMs`).
+ *
+ * Paginates up to `MAX_CONTEXT_PAGES` (3) pages when post-trigger or excluded
+ * messages exhaust page 1, bounded end-to-end (REST list + author/DB resolution)
+ * by a cancellable timeout budget.
+ */
+export async function fetchFeishuConversationContext(
+  runtime: FeishuConversationContextRuntime,
+  params: InboundConversationContextParams,
+): Promise<InboundConversationContextResult> {
+  const startedAt = Date.now();
+  const { api, applicationId, platform, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = runtime;
+  const decoded = decodeLarkThreadId(params.platformThreadId, platform);
+
+  // Require positive group identification: skip P2P DMs and legacy untyped
+  // 2-segment IDs (`feishu:oc_xxx`) whose chat type is unknown.
+  if (decoded.chatType !== 'group' && !decoded.threadId) {
+    return { hasHistoryAccess: true };
+  }
+
+  const containerId = decoded.threadId || decoded.chatId;
+  if (!containerId) {
+    return { hasHistoryAccess: true };
+  }
+
+  const appKey = appBreakerKey(platform, applicationId);
+  const containerKey = containerBreakerKey(platform, applicationId, containerId);
+
+  if (appPermissionBreaker.get(appKey) || containerPermissionBreaker.get(containerKey)) {
+    emitTelemetry(startedAt, 'denied', 0);
+    return { hasHistoryAccess: false };
+  }
+
+  const controller = new AbortController();
+  const forwardCallerAbort = () => {
+    controller.abort(
+      params.signal?.reason ?? new DOMException('Conversation context fetch aborted', 'AbortError'),
+    );
+  };
+  if (params.signal) {
+    if (params.signal.aborted) {
+      emitTelemetry(startedAt, 'timeout', 0);
+      return { hasHistoryAccess: true };
+    }
+    params.signal.addEventListener('abort', forwardCallerAbort, { once: true });
+  }
+  const timeoutHandle = setTimeout(() => {
+    controller.abort(new DOMException('Conversation context fetch timed out', 'AbortError'));
+  }, timeoutMs);
+
+  try {
+    const limit = params.limit ?? DEFAULT_WINDOW_LIMIT;
+    let hitAfterFloor = false;
+    let lastPageHasMore = false;
+    let pageToken: string | undefined;
+
+    const candidates: Array<{
+      item: LarkWireMessage;
+      itemTimestampMs: number;
+      text: string;
+    }> = [];
+
+    for (let page = 0; page < MAX_CONTEXT_PAGES; page++) {
+      let response: { hasMore: boolean; items: LarkWireMessage[]; pageToken?: string };
+      try {
+        const listPromise = decoded.threadId
+          ? api.listMessages(decoded.threadId, {
+              containerIdType: 'thread',
+              pageSize: LIST_MESSAGES_PAGE_SIZE,
+              ...(pageToken ? { pageToken } : undefined),
+              signal: controller.signal,
+              sortType: 'ByCreateTimeDesc',
+            })
+          : api.listMessages(decoded.chatId, {
+              containerIdType: 'chat',
+              endTime: String(Math.ceil(params.upToTimestampMs / 1000) + 1),
+              pageSize: LIST_MESSAGES_PAGE_SIZE,
+              ...(pageToken ? { pageToken } : undefined),
+              signal: controller.signal,
+              sortType: 'ByCreateTimeDesc',
+              ...(params.afterTimestampMs !== undefined
+                ? { startTime: String(Math.floor(params.afterTimestampMs / 1000)) }
+                : undefined),
+            });
+        const raced = await raceWithAbort(listPromise, controller.signal);
+        if (raced.aborted) {
+          log(
+            'fetchConversationContext: timed out after %dms (platform=%s, container=%s)',
+            Date.now() - startedAt,
+            platform,
+            containerId,
+          );
+          emitTelemetry(startedAt, 'timeout', 0);
+          return { hasHistoryAccess: true };
+        }
+        response = raced.value;
+      } catch (error) {
+        if (isTimeoutAbort(error, controller.signal)) {
+          log(
+            'fetchConversationContext: timed out after %dms (platform=%s, container=%s)',
+            Date.now() - startedAt,
+            platform,
+            containerId,
+          );
+          emitTelemetry(startedAt, 'timeout', 0);
+          return { hasHistoryAccess: true };
+        }
+
+        const code = larkErrorCode(error);
+        if (code !== undefined && HISTORY_PERMISSION_ERROR_CODES.has(code)) {
+          if (isAppWideGroupHistoryDenial(error, code)) {
+            appPermissionBreaker.set(appKey, true, PERMISSION_BREAKER_TTL_SECONDS);
+            log(
+              'fetchConversationContext: app-wide history read denied (code=%d, platform=%s, appId=%s); circuit open for %ds',
+              code,
+              platform,
+              applicationId,
+              PERMISSION_BREAKER_TTL_SECONDS,
+            );
+          } else {
+            containerPermissionBreaker.set(containerKey, true, PERMISSION_BREAKER_TTL_SECONDS);
+            log(
+              'fetchConversationContext: container history read denied (code=%d, platform=%s, appId=%s, container=%s); circuit open for %ds',
+              code,
+              platform,
+              applicationId,
+              containerId,
+              PERMISSION_BREAKER_TTL_SECONDS,
+            );
+          }
+          emitTelemetry(startedAt, 'denied', 0);
+          return { hasHistoryAccess: false };
+        }
+
+        console.error(
+          `[bot-platform:${platform}:context] listMessages failed for ${containerId}:`,
+          error,
+        );
+        emitTelemetry(startedAt, 'error', 0);
+        return { hasHistoryAccess: true };
+      }
+
+      const rawItems = Array.isArray(response.items) ? response.items : [];
+      for (const item of rawItems) {
+        if (!item || typeof item !== 'object') continue;
+        if (item.deleted === true) continue;
+        if ((item.msg_type ?? item.message_type) === 'system') continue;
+        if (item.upper_message_id) continue;
+
+        const itemTimestampMs = Number(item.create_time);
+        if (!Number.isFinite(itemTimestampMs)) continue;
+        if (itemTimestampMs > params.upToTimestampMs) continue;
+        if (params.afterTimestampMs !== undefined && itemTimestampMs <= params.afterTimestampMs) {
+          hitAfterFloor = true;
+          break;
+        }
+
+        if (!item.message_id || params.excludedMessageIds.has(item.message_id)) continue;
+
+        const projected = projectLarkRestMessage(item, { defaultChatId: decoded.chatId });
+        const trimmed = projected.text.trim();
+        if (!trimmed) continue;
+
+        candidates.push({ item, itemTimestampMs, text: trimmed });
+      }
+
+      lastPageHasMore = Boolean(response.hasMore);
+      if (hitAfterFloor || !response.hasMore || !response.pageToken) break;
+      if (candidates.length > limit) break;
+      pageToken = response.pageToken;
+    }
+
+    if (candidates.length === 0) {
+      emitTelemetry(startedAt, 'empty', 0);
+      return { hasHistoryAccess: true };
+    }
+
+    const hasOlder = (!hitAfterFloor && lastPageHasMore) || candidates.length > limit;
+    const windowCandidates = candidates.slice(0, limit);
+
+    // Race author resolution (including DB-backed sibling-bot queries) against
+    // the same cancellable deadline so a stalled DB cannot outlast timeoutMs.
+    const authorsRace = await raceWithAbort(
+      resolveFeishuMessageAuthors(
+        windowCandidates.map((candidate) => candidate.item),
+        {
+          api,
+          applicationId,
+          callerAgentId: params.callerAgentId,
+          callerAgentVisibility: params.callerAgentVisibility,
+          chatId: decoded.chatId,
+          currentAgentName: params.currentAgentName,
+          db: params.db,
+          platform,
+          signal: controller.signal,
+          userId: params.userId,
+          workspaceId: params.workspaceId,
+        },
+      ),
+      controller.signal,
+    );
+    if (authorsRace.aborted) {
+      log(
+        'fetchConversationContext: author resolution timed out after %dms (platform=%s, container=%s)',
+        Date.now() - startedAt,
+        platform,
+        containerId,
+      );
+      emitTelemetry(startedAt, 'timeout', 0);
+      return { hasHistoryAccess: true };
+    }
+
+    const chronological = windowCandidates
+      .map((candidate, index) => ({ ...candidate, author: authorsRace.value[index] }))
+      .reverse();
+
+    const entries: FeishuContextMessageEntry[] = chronological.map(
+      ({ author, item, itemTimestampMs, text }) => {
+        const clipped = clipCodePoints(text, MAX_MESSAGE_CHARS);
+        return {
+          authorId: author.id,
+          body: clipped.text,
+          from: author.name,
+          id: item.message_id!,
+          isBot: author.isBot,
+          isSelf: author.isSelf,
+          replyTo: item.parent_id || undefined,
+          time: new Date(itemTimestampMs).toISOString(),
+          truncated: clipped.truncated,
+        };
+      },
+    );
+
+    const { renderedCount, xml: promptXml } = renderFeishuConversationContextXml(entries, {
+      hasOlder,
+    });
+    emitTelemetry(startedAt, promptXml ? 'injected' : 'empty', renderedCount);
+    return { hasHistoryAccess: true, ...(promptXml ? { promptXml } : undefined) };
+  } finally {
+    clearTimeout(timeoutHandle);
+    params.signal?.removeEventListener('abort', forwardCallerAbort);
+  }
+}
