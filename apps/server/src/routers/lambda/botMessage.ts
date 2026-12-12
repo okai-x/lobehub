@@ -89,18 +89,43 @@ const embedsInputSchema = z.array(
  * "exactly one of" constraint at the boundary; this helper assumes that
  * invariant has already been checked.
  */
+const identityOptionsFromCtx = (ctx: {
+  serverDB: any;
+  userId: string;
+  workspaceId?: string | null;
+}) => ({
+  db: ctx.serverDB,
+  userId: ctx.userId,
+  workspaceId: ctx.workspaceId,
+});
+
+const resolveBotTargetInCtx = (
+  ctx: {
+    agentBotProviderModel: AgentBotProviderModel;
+    serverDB: any;
+    userId: string;
+    workspaceId?: string | null;
+  },
+  botId: string,
+) => resolveBotMessageTarget(ctx.agentBotProviderModel, botId, identityOptionsFromCtx(ctx));
+
 const resolveSendTarget = async (
-  ctx: { agentBotProviderModel: AgentBotProviderModel; serverDB: any; userId: string },
+  ctx: {
+    agentBotProviderModel: AgentBotProviderModel;
+    serverDB: any;
+    userId: string;
+    workspaceId?: string | null;
+  },
   input: { botId?: string; messengerInstallationId?: string },
 ): Promise<{
   platform: MessagePlatformType;
   service: MessageRuntimeService;
   settings: Record<string, unknown>;
 }> => {
-  if (input.botId) return resolveBotMessageTarget(ctx.agentBotProviderModel, input.botId);
+  if (input.botId) return resolveBotTargetInCtx(ctx, input.botId);
   if (input.messengerInstallationId)
     return resolveMessengerInstallTarget(
-      { serverDB: ctx.serverDB, userId: ctx.userId },
+      { serverDB: ctx.serverDB, userId: ctx.userId, workspaceId: ctx.workspaceId },
       input.messengerInstallationId,
     );
   throw new TRPCError({
@@ -196,10 +221,7 @@ export const botMessageRouter = router({
       }),
     )
     .query(async ({ input, ctx }) => {
-      const { service, platform, settings } = await resolveBotMessageTarget(
-        ctx.agentBotProviderModel,
-        input.botId,
-      );
+      const { service, platform, settings } = await resolveBotTargetInCtx(ctx, input.botId);
       const defaultLimit = (settings.historyLimit as number) || DEFAULT_BOT_HISTORY_LIMIT;
       return service.readMessages({
         after: input.after,
@@ -226,10 +248,7 @@ export const botMessageRouter = router({
         }),
     )
     .query(async ({ input, ctx }) => {
-      const { service, platform } = await resolveBotMessageTarget(
-        ctx.agentBotProviderModel,
-        input.botId,
-      );
+      const { service, platform } = await resolveBotTargetInCtx(ctx, input.botId);
       if (!service.readDocument) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
@@ -253,10 +272,7 @@ export const botMessageRouter = router({
       }),
     )
     .mutation(async ({ input, ctx }) => {
-      const { service, platform } = await resolveBotMessageTarget(
-        ctx.agentBotProviderModel,
-        input.botId,
-      );
+      const { service, platform } = await resolveBotTargetInCtx(ctx, input.botId);
       return service.editMessage({
         channelId: input.channelId,
         content: input.content,
@@ -274,10 +290,7 @@ export const botMessageRouter = router({
       }),
     )
     .mutation(async ({ input, ctx }) => {
-      const { service, platform } = await resolveBotMessageTarget(
-        ctx.agentBotProviderModel,
-        input.botId,
-      );
+      const { service, platform } = await resolveBotTargetInCtx(ctx, input.botId);
       return service.deleteMessage({
         channelId: input.channelId,
         messageId: input.messageId,
@@ -296,10 +309,7 @@ export const botMessageRouter = router({
       }),
     )
     .query(async ({ input, ctx }) => {
-      const { service, platform } = await resolveBotMessageTarget(
-        ctx.agentBotProviderModel,
-        input.botId,
-      );
+      const { service, platform } = await resolveBotTargetInCtx(ctx, input.botId);
       return service.searchMessages({
         authorId: input.authorId,
         channelId: input.channelId,
@@ -321,10 +331,7 @@ export const botMessageRouter = router({
       }),
     )
     .mutation(async ({ input, ctx }) => {
-      const { service, platform } = await resolveBotMessageTarget(
-        ctx.agentBotProviderModel,
-        input.botId,
-      );
+      const { service, platform } = await resolveBotTargetInCtx(ctx, input.botId);
       return service.reactToMessage({
         channelId: input.channelId,
         emoji: input.emoji,
@@ -342,10 +349,7 @@ export const botMessageRouter = router({
       }),
     )
     .query(async ({ input, ctx }) => {
-      const { service, platform } = await resolveBotMessageTarget(
-        ctx.agentBotProviderModel,
-        input.botId,
-      );
+      const { service, platform } = await resolveBotTargetInCtx(ctx, input.botId);
       return service.getReactions({
         channelId: input.channelId,
         messageId: input.messageId,
@@ -364,10 +368,7 @@ export const botMessageRouter = router({
       }),
     )
     .mutation(async ({ input, ctx }) => {
-      const { service, platform } = await resolveBotMessageTarget(
-        ctx.agentBotProviderModel,
-        input.botId,
-      );
+      const { service, platform } = await resolveBotTargetInCtx(ctx, input.botId);
       return service.pinMessage({
         channelId: input.channelId,
         messageId: input.messageId,
@@ -384,10 +385,7 @@ export const botMessageRouter = router({
       }),
     )
     .mutation(async ({ input, ctx }) => {
-      const { service, platform } = await resolveBotMessageTarget(
-        ctx.agentBotProviderModel,
-        input.botId,
-      );
+      const { service, platform } = await resolveBotTargetInCtx(ctx, input.botId);
       return service.unpinMessage({
         channelId: input.channelId,
         messageId: input.messageId,
@@ -403,10 +401,7 @@ export const botMessageRouter = router({
       }),
     )
     .query(async ({ input, ctx }) => {
-      const { service, platform } = await resolveBotMessageTarget(
-        ctx.agentBotProviderModel,
-        input.botId,
-      );
+      const { service, platform } = await resolveBotTargetInCtx(ctx, input.botId);
       return service.listPins({
         channelId: input.channelId,
         platform,
@@ -423,10 +418,7 @@ export const botMessageRouter = router({
       }),
     )
     .query(async ({ input, ctx }) => {
-      const { service, platform } = await resolveBotMessageTarget(
-        ctx.agentBotProviderModel,
-        input.botId,
-      );
+      const { service, platform } = await resolveBotTargetInCtx(ctx, input.botId);
       return service.getChannelInfo({
         channelId: input.channelId,
         platform,
@@ -442,10 +434,7 @@ export const botMessageRouter = router({
       }),
     )
     .query(async ({ input, ctx }) => {
-      const { service, platform } = await resolveBotMessageTarget(
-        ctx.agentBotProviderModel,
-        input.botId,
-      );
+      const { service, platform } = await resolveBotTargetInCtx(ctx, input.botId);
       return service.listChannels({
         filter: input.filter,
         platform,
@@ -464,10 +453,7 @@ export const botMessageRouter = router({
       }),
     )
     .query(async ({ input, ctx }) => {
-      const { service, platform } = await resolveBotMessageTarget(
-        ctx.agentBotProviderModel,
-        input.botId,
-      );
+      const { service, platform } = await resolveBotTargetInCtx(ctx, input.botId);
       return service.getMemberInfo({
         memberId: input.memberId,
         platform,
@@ -488,10 +474,7 @@ export const botMessageRouter = router({
       }),
     )
     .mutation(async ({ input, ctx }) => {
-      const { service, platform } = await resolveBotMessageTarget(
-        ctx.agentBotProviderModel,
-        input.botId,
-      );
+      const { service, platform } = await resolveBotTargetInCtx(ctx, input.botId);
       return service.createThread({
         channelId: input.channelId,
         content: input.content,
@@ -509,10 +492,7 @@ export const botMessageRouter = router({
       }),
     )
     .query(async ({ input, ctx }) => {
-      const { service, platform } = await resolveBotMessageTarget(
-        ctx.agentBotProviderModel,
-        input.botId,
-      );
+      const { service, platform } = await resolveBotTargetInCtx(ctx, input.botId);
       return service.listThreads({
         channelId: input.channelId,
         platform,
@@ -559,10 +539,7 @@ export const botMessageRouter = router({
       }),
     )
     .mutation(async ({ input, ctx }) => {
-      const { service, platform } = await resolveBotMessageTarget(
-        ctx.agentBotProviderModel,
-        input.botId,
-      );
+      const { service, platform } = await resolveBotTargetInCtx(ctx, input.botId);
       return service.createPoll({
         channelId: input.channelId,
         duration: input.duration,

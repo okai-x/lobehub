@@ -10,7 +10,11 @@ export interface LarkAdapterConfig {
   encryptKey?: string;
   /** 'lark' (international) or 'feishu' (China) — determines API base URL */
   platform?: 'lark' | 'feishu';
-  /** Bot display name override */
+  /** Optional hook to resolve a human member's display name within a specific chat */
+  resolveMemberName?: (chatId: string, openId: string) => Promise<string | undefined>;
+  /** Optional hook to resolve a user's display name by openId (and optional chatId) */
+  resolveUserName?: (openId: string, chatId?: string) => Promise<string | undefined>;
+  /** Bot handle override (defaults to synthetic `lobehub-${platform}-${appId}`) */
   userName?: string;
   /** Verification token for webhook event validation (optional — skip verification when unset) */
   verificationToken?: string;
@@ -75,6 +79,14 @@ export interface LarkMention {
   key: string;
   name: string;
   tenant_key?: string;
+}
+
+export interface LarkProjectedMention {
+  id?: string;
+  idType?: string;
+  key: string;
+  name?: string;
+  openId?: string;
 }
 
 /**

@@ -6,17 +6,31 @@ export {
   extractMediaMetadata,
   LarkAdapter,
 } from './adapter';
-export { LarkApiClient } from './api';
+export { isLarkRosterPermissionError, LarkApiClient, LarkApiError, larkErrorCode } from './api';
 export { decryptLarkEvent } from './crypto';
 export {
   extractLarkDocLinks,
   type FlattenedLarkContent,
+  type FlattenLarkContentOptions,
   flattenLarkMessageContent,
   type LarkDocKind,
   type LarkDocLink,
   parseLarkDocUrl,
 } from './docLinks';
 export { LarkFormatConverter } from './format-converter';
+export {
+  expandLarkMentions,
+  hasLarkBotMention,
+  type LarkProjectedMention,
+  type LarkWireMention,
+  type LarkWireMentionIdObject,
+  type LarkWireMessage,
+  type LarkWireSender,
+  parseLarkMentions,
+  type ProjectedLarkMessage,
+  projectLarkRestMessage,
+  projectLarkWebhookMessage,
+} from './messageProjection';
 export { supportedFeishuEmojiTypes, toFeishuEmojiType } from './reactionEmoji';
 export type {
   LarkAdapterConfig,

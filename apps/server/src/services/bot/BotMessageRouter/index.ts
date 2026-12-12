@@ -279,9 +279,12 @@ export class BotMessageRouter {
     );
 
     const runtimeContext: BotPlatformRuntimeContext = {
+      agentId,
       appUrl: appEnv.APP_URL,
+      db: serverDB,
       redisClient: getAgentRuntimeRedisClient() as any,
       userId,
+      workspaceId,
     };
 
     const client = entry.clientFactory.createClient(providerConfig, runtimeContext);

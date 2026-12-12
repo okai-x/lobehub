@@ -14,6 +14,7 @@ import type {
 } from '@/database/models/agentBotProvider';
 import { MessengerAccountLinkModel } from '@/database/models/messengerAccountLink';
 import { MessengerInstallationModel } from '@/database/models/messengerInstallation';
+import type { LobeChatDatabase } from '@/database/type';
 import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
 import { mergeWithDefaults, platformRegistry } from '@/server/services/bot/platforms';
 import { DingTalkMessageService } from '@/server/services/bot/platforms/dingtalk/service';
@@ -43,6 +44,16 @@ export interface ResolvedMessageTarget {
   settings: Record<string, unknown>;
 }
 
+export interface MessageServiceIdentityOptions {
+  applicationId?: string;
+  callerAgentId?: string | null;
+  callerAgentVisibility?: 'private' | 'public' | null;
+  currentAgentName?: string | null;
+  db?: LobeChatDatabase;
+  userId?: string;
+  workspaceId?: string | null;
+}
+
 /**
  * Build a `MessageRuntimeService` from raw platform + applicationId +
  * credentials. Shared by every resolution source — per-agent bot channels
@@ -51,14 +62,14 @@ export interface ResolvedMessageTarget {
  * downstream behavior (attachments included) is identical regardless of
  * where the credentials came from.
  *
- * `userId` is only needed by iMessage, whose desktop bridge is addressed per
+ * `userId` is also needed by iMessage, whose desktop bridge is addressed per
  * user; without it iMessage is reported as unsupported.
  */
 export const createMessageServiceForCredentials = (
   platform: string,
   applicationId: string,
   credentials: Record<string, any>,
-  options: { userId?: string } = {},
+  options: MessageServiceIdentityOptions = {},
 ): MessageRuntimeService => {
   switch (platform) {
     case 'discord': {
@@ -74,12 +85,14 @@ export const createMessageServiceForCredentials = (
       return new FeishuMessageService(
         new LarkApiClient(applicationId, credentials.appSecret, 'feishu'),
         'feishu',
+        { ...options, applicationId: options.applicationId ?? applicationId },
       );
     }
     case 'lark': {
       return new FeishuMessageService(
         new LarkApiClient(applicationId, credentials.appSecret, 'lark'),
         'lark',
+        { ...options, applicationId: options.applicationId ?? applicationId },
       );
     }
     case 'dingtalk': {
@@ -127,7 +140,7 @@ export const createMessageServiceForCredentials = (
 export const resolveBotMessageTarget = async (
   model: AgentBotProviderModel,
   botId: string,
-  options: { userId?: string } = {},
+  options: MessageServiceIdentityOptions = {},
 ): Promise<ResolvedMessageTarget & { provider: DecryptedBotProvider }> => {
   const provider = await model.findById(botId);
   if (!provider) {
@@ -148,7 +161,13 @@ export const resolveBotMessageTarget = async (
       provider.platform,
       provider.applicationId,
       provider.credentials as Record<string, any>,
-      options,
+      {
+        ...options,
+        applicationId: provider.applicationId,
+        callerAgentId: options.callerAgentId ?? provider.agentId,
+        userId: options.userId ?? provider.userId,
+        workspaceId: options.workspaceId ?? provider.workspaceId,
+      },
     ),
     settings,
   };
@@ -159,7 +178,13 @@ export const resolveBotMessageTarget = async (
  * `messengerInstallationId`) into a runnable target.
  */
 export const resolveMessengerInstallTarget = async (
-  ctx: { serverDB: any; userId: string },
+  ctx: {
+    callerAgentId?: string | null;
+    callerAgentVisibility?: 'private' | 'public' | null;
+    serverDB: any;
+    userId: string;
+    workspaceId?: string | null;
+  },
   installationId: string,
 ): Promise<ResolvedMessageTarget> => {
   // Telegram is env-backed and never lives in `messenger_installations`. The
@@ -245,6 +270,14 @@ export const resolveMessengerInstallTarget = async (
       row.platform,
       row.applicationId,
       row.credentials as Record<string, any>,
+      {
+        applicationId: row.applicationId,
+        callerAgentId: ctx.callerAgentId,
+        callerAgentVisibility: ctx.callerAgentVisibility,
+        db: ctx.serverDB,
+        userId: ctx.userId,
+        workspaceId: ctx.workspaceId,
+      },
     ),
     settings: {},
   };
@@ -263,6 +296,7 @@ export const resolveMessengerInstallTarget = async (
 export const resolveMessengerKeyTarget = async (
   platform: string,
   installationKey: string,
+  options: MessageServiceIdentityOptions = {},
 ): Promise<ResolvedMessageTarget | undefined> => {
   const store = getInstallationStore(platform as MessengerPlatform);
   if (!store) return undefined;
@@ -271,11 +305,16 @@ export const resolveMessengerKeyTarget = async (
   return {
     applicationId: creds.applicationId,
     platform: platform as MessagePlatformType,
-    service: createMessageServiceForCredentials(platform, creds.applicationId, {
-      baseUrl: creds.baseUrl,
-      botId: creds.botId,
-      botToken: creds.botToken,
-    }),
+    service: createMessageServiceForCredentials(
+      platform,
+      creds.applicationId,
+      {
+        baseUrl: creds.baseUrl,
+        botId: creds.botId,
+        botToken: creds.botToken,
+      },
+      { ...options, applicationId: creds.applicationId },
+    ),
     settings: {},
   };
 };

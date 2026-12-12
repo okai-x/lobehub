@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { LarkApiClient } from './api';
+import { isLarkRosterPermissionError, LarkApiClient, LarkApiError, larkErrorCode } from './api';
 
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -249,5 +249,113 @@ describe('LarkApiClient sendMessage', () => {
     const [url, init] = fetchMock.mock.calls[1];
     expect(url).toBe('https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id');
     expect(JSON.parse(init.body).receive_id).toBe('ou_owner');
+  });
+});
+
+describe('LarkApiClient.listChatMembers & LarkApiError', () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('listChatMembers requests open_id member_id_type with pagination params', async () => {
+    fetchMock.mockResolvedValueOnce(tokenResponse()).mockResolvedValueOnce(
+      jsonResponse({
+        code: 0,
+        data: {
+          has_more: true,
+          items: [{ member_id: 'ou_kai', name: 'Kai' }],
+          page_token: 'p2',
+        },
+        msg: 'ok',
+      }),
+    );
+
+    const api = new LarkApiClient('cli_app', 'secret', 'feishu');
+    await expect(
+      api.listChatMembers('oc_group', { pageSize: 100, pageToken: 'p1' }),
+    ).resolves.toEqual({
+      hasMore: true,
+      items: [{ member_id: 'ou_kai', name: 'Kai' }],
+      pageToken: 'p2',
+    });
+
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      'https://open.feishu.cn/open-apis/im/v1/chats/oc_group/members?member_id_type=open_id&page_size=100&page_token=p1',
+    );
+  });
+
+  it('throws LarkApiError with code, httpStatus, and permissionViolations on business & HTTP errors', async () => {
+    fetchMock
+      .mockResolvedValueOnce(tokenResponse())
+      .mockResolvedValueOnce(
+        jsonResponse({
+          code: 99_991_672,
+          error: {
+            permission_violations: [{ subject: 'im:chat:readonly', type: 'scope' }],
+          },
+          msg: 'Access denied',
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ code: 41_050, msg: 'no user authority error' }, 400));
+
+    const api = new LarkApiClient('cli_app', 'secret', 'feishu');
+
+    const permErr = await api.listChatMembers('oc_group').catch((e) => e);
+    expect(permErr).toBeInstanceOf(LarkApiError);
+    expect(permErr.code).toBe(99_991_672);
+    expect(permErr.httpStatus).toBe(200);
+    expect(permErr.permissionViolations).toEqual(['im:chat:readonly']);
+    expect(larkErrorCode(permErr)).toBe(99_991_672);
+
+    const scopeErr = await api.getUserInfo('ou_ext').catch((e) => e);
+    expect(scopeErr).toBeInstanceOf(LarkApiError);
+    expect(scopeErr.code).toBe(41_050);
+    expect(scopeErr.httpStatus).toBe(400);
+    expect(larkErrorCode(scopeErr)).toBe(41_050);
+
+    // Must never misread digits inside an open_id as an error code
+    expect(
+      larkErrorCode(
+        new Error('Lark API GET /contact/v3/users/ou_41050?user_id_type=open_id failed: 500 boom'),
+      ),
+    ).toBeUndefined();
+  });
+
+  it('classifies 230027, 232033, 99991672 and permission payloads via isLarkRosterPermissionError', () => {
+    expect(
+      isLarkRosterPermissionError(
+        new LarkApiError('232033 external chat denied', { code: 232_033, httpStatus: 403 }),
+      ),
+    ).toBe(true);
+    expect(
+      isLarkRosterPermissionError(
+        new LarkApiError('230027 forbidden', { code: 230_027, httpStatus: 403 }),
+      ),
+    ).toBe(true);
+    expect(
+      isLarkRosterPermissionError(
+        new LarkApiError('99991672 scope missing', { code: 99_991_672, httpStatus: 403 }),
+      ),
+    ).toBe(true);
+    expect(isLarkRosterPermissionError(new Error('Lark API failed: 232033 no auth'))).toBe(true);
+    expect(
+      isLarkRosterPermissionError(
+        new LarkApiError('scope missing', {
+          httpStatus: 403,
+          permissionViolations: ['im:chat:readonly'],
+        }),
+      ),
+    ).toBe(true);
+    expect(isLarkRosterPermissionError(new LarkApiError('500 internal', { httpStatus: 500 }))).toBe(
+      false,
+    );
+    expect(isLarkRosterPermissionError(new Error('ETIMEDOUT'))).toBe(false);
   });
 });

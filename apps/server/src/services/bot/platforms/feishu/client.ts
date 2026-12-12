@@ -2,14 +2,15 @@ import {
   createLarkAdapter,
   decodeLarkThreadId,
   downloadMediaFromRawMessage,
-  flattenLarkMessageContent,
   LarkApiClient,
   type LarkRawMessage,
+  projectLarkRestMessage,
   toFeishuEmojiType,
 } from '@lobechat/chat-adapter-feishu';
 import type { Chat as ChatBot, Message } from 'chat';
 import debug from 'debug';
 
+import type { LobeChatDatabase } from '@/database/type';
 import { appEnv } from '@/envs/app';
 import type { AttachmentSource } from '@/server/services/aiAgent/ingestAttachment';
 import {
@@ -35,6 +36,7 @@ import {
 import { formatUsageStats } from '../utils';
 import { isSoloBotChat } from './chatComposition';
 import { FeishuWSConnection } from './gateway';
+import { resolveFeishuSenderAuthor } from './identityDirectory';
 import { readReactionIds, writeReactionIds } from './reactionTracker';
 import { sendFeishuAttachments } from './sendAttachments';
 
@@ -213,9 +215,19 @@ function createMessenger(
  * because `toJSON` keeps it intact. We hand that and a `LarkApiClient` to
  * the package-exported `downloadMediaFromRawMessage` helper.
  */
+interface FeishuExtractIdentityContext {
+  applicationId: string;
+  callerAgentId?: string | null;
+  db?: LobeChatDatabase;
+  platform: 'feishu' | 'lark';
+  userId?: string;
+  workspaceId?: string | null;
+}
+
 async function feishuExtractFiles(
   api: LarkApiClient,
   message: Message,
+  identity: FeishuExtractIdentityContext,
 ): Promise<AttachmentSource[] | undefined> {
   const raw = (message as any).raw as LarkRawMessage | undefined;
   if (!raw) return undefined;
@@ -227,7 +239,7 @@ async function feishuExtractFiles(
 
   const attachments = await downloadMediaFromRawMessage(api, raw, { warn });
 
-  const quoted = await resolveFeishuQuotedMessage(api, raw, warn);
+  const quoted = await resolveFeishuQuotedMessage(api, raw, identity, warn);
   if (quoted) {
     // Hand the quoted text to `formatPrompt` through the same
     // `raw.referenced_message` shape Discord's payload carries natively, so
@@ -288,6 +300,7 @@ interface FeishuQuotedMessage {
 async function resolveFeishuQuotedMessage(
   api: LarkApiClient,
   raw: LarkRawMessage,
+  identity: FeishuExtractIdentityContext,
   warn: (message: string, ...args: unknown[]) => void,
 ): Promise<FeishuQuotedMessage | undefined> {
   const parentId = raw.parent_id;
@@ -307,55 +320,44 @@ async function resolveFeishuQuotedMessage(
     return undefined;
   }
 
-  const messageType: string = item.msg_type ?? item.message_type ?? 'text';
-  const content: string = item.body?.content ?? item.content ?? '{}';
+  const projected = projectLarkRestMessage(item, { defaultChatId: raw.chat_id });
   const parentRaw: LarkRawMessage = {
-    chat_id: item.chat_id ?? raw.chat_id,
-    content,
+    ...projected.rawMessage,
     create_time: item.create_time ?? raw.create_time,
     message_id: item.message_id ?? parentId,
-    message_type: messageType,
   };
 
-  const { text } = flattenLarkMessageContent(messageType, content);
-  const attachments = await downloadMediaFromRawMessage(api, parentRaw, { warn });
+  const [attachments, author] = await Promise.all([
+    downloadMediaFromRawMessage(api, parentRaw, { warn }),
+    resolveFeishuSenderAuthor(
+      item.sender,
+      {
+        api,
+        applicationId: identity.applicationId,
+        callerAgentId: identity.callerAgentId,
+        chatId: projected.chatId || raw.chat_id,
+        db: identity.db,
+        platform: identity.platform,
+        userId: identity.userId,
+        workspaceId: identity.workspaceId,
+      },
+      item.mentions,
+    ),
+  ]);
 
   log(
     'extractFiles: quoted message %s (%s) resolved: text=%d chars, media=%d',
     parentId,
-    messageType,
-    text.length,
+    projected.messageType,
+    projected.text.length,
     attachments.length,
   );
 
   return {
     attachments,
-    senderName: await resolveFeishuSenderName(api, item.sender),
-    text: text
-      .replaceAll(/@_user_\d+/g, '')
-      .replaceAll('@_all', '')
-      .trim(),
+    senderName: author.name,
+    text: projected.text,
   };
-}
-
-/**
- * Display name of a history-row sender. The contact API needs a scope many
- * apps lack, so the open_id is the fallback — still enough for the model to
- * tell who said what.
- */
-async function resolveFeishuSenderName(
-  api: LarkApiClient,
-  sender: { id?: string; sender_type?: string } | undefined,
-): Promise<string> {
-  const senderId = sender?.id;
-  if (!senderId) return 'unknown';
-  if (sender?.sender_type !== 'user') return senderId;
-  try {
-    const info = await api.getUserInfo(senderId);
-    return info?.name || senderId;
-  } catch {
-    return senderId;
-  }
 }
 
 // ---------- Webhook Client (existing behavior) ----------
@@ -367,12 +369,14 @@ class FeishuWebhookClient implements PlatformClient {
   readonly decidesReplyOpening = true;
 
   private config: BotProviderConfig;
+  private context: BotPlatformRuntimeContext;
   private domain: 'lark' | 'feishu';
   /** Lazy-cached LarkApiClient — keeps the tenant token cache hot across calls. */
   private _api?: LarkApiClient;
 
-  constructor(config: BotProviderConfig, _context: BotPlatformRuntimeContext) {
+  constructor(config: BotProviderConfig, context: BotPlatformRuntimeContext) {
     this.config = config;
+    this.context = context;
     this.id = config.platform;
     this.applicationId = config.applicationId;
     this.domain = resolveDomain(config.platform);
@@ -449,7 +453,14 @@ class FeishuWebhookClient implements PlatformClient {
   }
 
   async extractFiles(message: Message): Promise<AttachmentSource[] | undefined> {
-    return feishuExtractFiles(this.api, message);
+    return feishuExtractFiles(this.api, message, {
+      applicationId: this.applicationId,
+      callerAgentId: this.context.agentId,
+      db: this.context.db,
+      platform: this.domain,
+      userId: this.context.userId,
+      workspaceId: this.context.workspaceId,
+    });
   }
 
   extractChatId(platformThreadId: string): string {
@@ -656,7 +667,14 @@ class FeishuWSClientImpl implements PlatformClient {
   }
 
   async extractFiles(message: Message): Promise<AttachmentSource[] | undefined> {
-    return feishuExtractFiles(this.api, message);
+    return feishuExtractFiles(this.api, message, {
+      applicationId: this.applicationId,
+      callerAgentId: this.context.agentId,
+      db: this.context.db,
+      platform: this.domain,
+      userId: this.context.userId,
+      workspaceId: this.context.workspaceId,
+    });
   }
 
   extractChatId(platformThreadId: string): string {

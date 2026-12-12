@@ -1,4 +1,4 @@
-import { formatSpeakerMessage } from '@lobechat/prompts';
+import { escapeXmlAttr, formatSpeakerMessage } from '@lobechat/prompts';
 import type { BotSenderMetadata } from '@lobechat/types';
 
 import { SOURCE_MESSAGES_FIELD } from './mergeMessages';
@@ -45,7 +45,7 @@ interface FormatPromptOptions {
 }
 
 const wrapReferencedMessage = (sender: string, content: string): string =>
-  `<referenced_message sender="${sender}">${content}</referenced_message>`;
+  `<referenced_message sender="${escapeXmlAttr(sender)}">${content}</referenced_message>`;
 
 /**
  * Extract referenced (replied-to) message from raw payload

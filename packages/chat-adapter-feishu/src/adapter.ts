@@ -1,7 +1,6 @@
 import type {
   Adapter,
   AdapterPostableMessage,
-  Attachment,
   Author,
   ChatInstance,
   EmojiValue,
@@ -15,10 +14,18 @@ import type {
 } from 'chat';
 import { Message, parseMarkdown } from 'chat';
 
-import { LarkApiClient } from './api';
+import { isLarkRosterPermissionError, LarkApiClient, larkErrorCode } from './api';
 import { decryptLarkEvent } from './crypto';
-import { flattenLarkMessageContent } from './docLinks';
 import { LarkFormatConverter } from './format-converter';
+import { extractMediaMetadata } from './media';
+import {
+  type LarkWireMention,
+  type LarkWireMessage,
+  parseLarkMentions,
+  type ProjectedLarkMessage,
+  projectLarkRestMessage,
+  projectLarkWebhookMessage,
+} from './messageProjection';
 import { toFeishuEmojiType } from './reactionEmoji';
 import type {
   LarkAdapterConfig,
@@ -28,14 +35,42 @@ import type {
   LarkWebhookPayload,
 } from './types';
 
-type WarnFn = (message: string, ...args: unknown[]) => void;
+export { downloadMediaFromRawMessage, extractMediaMetadata } from './media';
 
-/**
- * Message types whose body is a media key rather than text. They go through
- * the attachment pipeline (`extractMediaMetadata` / `downloadMediaFromRawMessage`)
- * and carry no inline text worth parsing.
- */
-const MEDIA_MESSAGE_TYPES = new Set(['image', 'file', 'audio', 'media', 'sticker']);
+type CachedSenderEntry = { kind: 'name'; name: string } | { kind: 'out_of_scope' };
+
+interface CachedChatRoster {
+  denied?: boolean;
+  fetchedPages: number;
+  hasMore: boolean;
+  members: Map<string, string>;
+  pageToken?: string;
+}
+
+class BoundedTtlCache<V> {
+  private readonly entries = new Map<string, { expireAt: number; value: V }>();
+
+  constructor(private readonly maxEntries: number) {}
+
+  get(key: string, now = Date.now()): V | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    if (entry.expireAt <= now) {
+      this.entries.delete(key);
+      return undefined;
+    }
+    return entry.value;
+  }
+
+  set(key: string, value: V, ttlMs: number, now = Date.now()): void {
+    this.entries.delete(key);
+    if (this.entries.size >= this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest !== undefined) this.entries.delete(oldest);
+    }
+    this.entries.set(key, { expireAt: now + ttlMs, value });
+  }
+}
 
 /**
  * Encode a Lark/Feishu thread ID with optional inline chat type.
@@ -99,227 +134,51 @@ export function decodeLarkThreadId(
   return { chatId: rest, platform };
 }
 
-/**
- * Walk a raw Feishu/Lark message and produce metadata-only attachments — no
- * downloads. Used by `LarkAdapter.parseMessage` and `parseRawEvent` so the
- * inbound parse path stays cheap: media bytes are downloaded later, on
- * demand, by the server-side `Feishu*Client.extractFiles`.
- *
- * Why metadata-only at parse time:
- *   1. The chat-sdk's `Message.toJSON` strips both `buffer` AND `fetchData`
- *      from attachments whenever the message is enqueued (debounce always;
- *      queue when busy). Eager downloads OR lazy fetchData closures are
- *      both wasted across a Redis round-trip.
- *   2. Most inbound messages in group chats are not addressed to the bot —
- *      pre-downloading them is pure CPU/bandwidth waste for the 99% case.
- *   3. Concentrating the download path in one place (the server-side
- *      `extractFiles`) makes the data flow easier to reason about.
- *
- * The returned fields all survive `Message.toJSON` (type/mimeType/name in
- * its allowlist), so downstream consumers still get a count + descriptive
- * metadata for each attachment.
- */
-export function extractMediaMetadata(raw: LarkRawMessage): Attachment[] {
-  const messageType = raw.message_type;
-  if (messageType === 'text') return [];
-
-  if (messageType === 'post') {
-    return flattenLarkMessageContent(messageType, raw.content).imageKeys.map(
-      (imageKey, index) =>
-        ({
-          fetchMetadata: { imageKey },
-          mimeType: 'image/jpeg',
-          name: `image-${index + 1}.jpg`,
-          type: 'image',
-        }) as Attachment,
-    );
-  }
-
-  let content: Record<string, string>;
-  try {
-    content = JSON.parse(raw.content);
-  } catch {
-    return [];
-  }
-
-  switch (messageType) {
-    case 'image': {
-      if (!content.image_key) return [];
-      return [{ mimeType: 'image/jpeg', name: 'image.jpg', type: 'image' } as Attachment];
-    }
-    case 'file': {
-      if (!content.file_key) return [];
-      return [
-        {
-          mimeType: 'application/octet-stream',
-          name: content.file_name || 'file',
-          type: 'file',
-        } as Attachment,
-      ];
-    }
-    case 'audio': {
-      if (!content.file_key) return [];
-      return [{ mimeType: 'audio/ogg', name: 'audio.ogg', type: 'audio' } as Attachment];
-    }
-    case 'media': {
-      if (!content.file_key) return [];
-      return [{ mimeType: 'video/mp4', name: 'video.mp4', type: 'video' } as Attachment];
-    }
-    case 'sticker': {
-      if (!content.file_key) return [];
-      return [{ mimeType: 'image/png', name: 'sticker.png', type: 'image' } as Attachment];
-    }
-    default: {
-      return [];
-    }
-  }
-}
-
-/**
- * Standalone helper that downloads media for a raw Feishu/Lark message,
- * returning attachments with `buffer` populated. This is the primary
- * download path used by the server-side `Feishu*Client.extractFiles` to
- * materialize media on demand after a chat-sdk Redis round-trip has
- * stripped any in-memory data.
- *
- * Pure function — owns no state, takes the api client + raw message + an
- * optional logger. Per-item errors are caught and logged so a single
- * failed download doesn't drop the rest of the message's attachments.
- */
-export async function downloadMediaFromRawMessage(
-  api: LarkApiClient,
-  raw: LarkRawMessage,
-  logger?: Pick<Logger, 'warn'>,
-): Promise<Attachment[]> {
-  const warn: WarnFn = logger?.warn?.bind(logger) ?? (() => {});
-
-  const messageType = raw.message_type;
-  if (messageType === 'text') return [];
-
-  if (messageType === 'post') {
-    const { imageKeys } = flattenLarkMessageContent(messageType, raw.content);
-    const attachments: Attachment[] = [];
-
-    for (const [index, imageKey] of imageKeys.entries()) {
-      try {
-        const buffer = await api.downloadResource(raw.message_id, imageKey, 'image');
-        attachments.push({
-          buffer,
-          mimeType: 'image/jpeg',
-          name: `image-${index + 1}.jpg`,
-          type: 'image',
-        } as Attachment);
-      } catch (error) {
-        warn(
-          'Failed to download post image %s for message %s: %s',
-          imageKey,
-          raw.message_id,
-          error,
-        );
-      }
-    }
-
-    return attachments;
-  }
-
-  let content: Record<string, string>;
-  try {
-    content = JSON.parse(raw.content);
-  } catch {
-    return [];
-  }
-
-  const messageId = raw.message_id;
-  const attachments: Attachment[] = [];
-
-  try {
-    switch (messageType) {
-      case 'image': {
-        const imageKey = content.image_key;
-        if (!imageKey) break;
-        const buffer = await api.downloadResource(messageId, imageKey, 'image');
-        attachments.push({
-          buffer,
-          mimeType: 'image/jpeg',
-          name: 'image.jpg',
-          type: 'image',
-        } as Attachment);
-        break;
-      }
-      case 'file': {
-        const fileKey = content.file_key;
-        if (!fileKey) break;
-        const buffer = await api.downloadResource(messageId, fileKey, 'file');
-        attachments.push({
-          buffer,
-          mimeType: 'application/octet-stream',
-          name: content.file_name || 'file',
-          type: 'file',
-        } as Attachment);
-        break;
-      }
-      case 'audio': {
-        const fileKey = content.file_key;
-        if (!fileKey) break;
-        const buffer = await api.downloadResource(messageId, fileKey, 'file');
-        attachments.push({
-          buffer,
-          mimeType: 'audio/ogg',
-          name: 'audio.ogg',
-          type: 'audio',
-        } as Attachment);
-        break;
-      }
-      case 'media': {
-        // Video: has file_key (video) and image_key (thumbnail)
-        const fileKey = content.file_key;
-        if (!fileKey) break;
-        const buffer = await api.downloadResource(messageId, fileKey, 'file');
-        attachments.push({
-          buffer,
-          mimeType: 'video/mp4',
-          name: 'video.mp4',
-          type: 'video',
-        } as Attachment);
-        break;
-      }
-      case 'sticker': {
-        const fileKey = content.file_key;
-        if (!fileKey) break;
-        const buffer = await api.downloadResource(messageId, fileKey, 'image');
-        attachments.push({
-          buffer,
-          mimeType: 'image/png',
-          name: 'sticker.png',
-          type: 'image',
-        } as Attachment);
-        break;
-      }
-    }
-  } catch (error) {
-    warn('Failed to download %s media for message %s: %s', messageType, messageId, error);
-  }
-
-  return attachments;
-}
-
 export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
   readonly name: string;
+  private readonly appId: string;
   private readonly api: LarkApiClient;
   private readonly encryptKey?: string;
   private readonly verificationToken?: string;
   private readonly platform: 'lark' | 'feishu';
   private readonly formatConverter: LarkFormatConverter;
+  private readonly resolveMemberNameHook?: (
+    chatId: string,
+    openId: string,
+  ) => Promise<string | undefined>;
+  private readonly resolveUserNameHook?: (
+    openId: string,
+    chatId?: string,
+  ) => Promise<string | undefined>;
   private _userName: string;
+  private _botDisplayName?: string;
   private _botUserId?: string;
+  private botInfoInflight?: Promise<void>;
+  private nextBotInfoRetryAt = 0;
   private chat!: ChatInstance;
   private logger!: Logger;
-  private static SENDER_NAME_TTL_MS = 10 * 60_000;
-  private senderNameCache = new Map<string, { expireAt: number; name: string }>();
-  private senderNamePermissionDenied = false;
+  private static readonly BOT_INFO_RETRY_COOLDOWN_MS = 30_000;
+  private static readonly CHAT_ROSTER_MAX_ENTRIES = 200;
+  private static readonly CHAT_ROSTER_MAX_PAGES = 2;
+  private static readonly CHAT_ROSTER_PAGE_SIZE = 100;
+  private static readonly CONTACT_LOOKUP_CONCURRENCY = 4;
+  private static readonly SENDER_NAME_MAX_ENTRIES = 1000;
+  private static readonly SENDER_NAME_TTL_MS = 10 * 60_000;
+  private senderNameCache = new BoundedTtlCache<CachedSenderEntry>(
+    LarkAdapter.SENDER_NAME_MAX_ENTRIES,
+  );
+  private contactPermissionDeniedUntil = 0;
+  private chatRosterCache = new BoundedTtlCache<CachedChatRoster>(
+    LarkAdapter.CHAT_ROSTER_MAX_ENTRIES,
+  );
+  private chatRosterInflight = new Map<string, Promise<void>>();
 
   get userName(): string {
     return this._userName;
+  }
+
+  get botDisplayName(): string | undefined {
+    return this._botDisplayName;
   }
 
   get botUserId(): string | undefined {
@@ -343,31 +202,28 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
   constructor(config: LarkAdapterConfig & { logger?: Logger; userName?: string }) {
     this.platform = config.platform || 'lark';
     this.name = this.platform;
+    this.appId = config.appId;
     this.api = new LarkApiClient(config.appId, config.appSecret, this.platform);
     this.encryptKey = config.encryptKey;
     this.verificationToken = config.verificationToken;
+    this.resolveMemberNameHook = config.resolveMemberName;
+    this.resolveUserNameHook = config.resolveUserName;
     this.formatConverter = new LarkFormatConverter();
-    this._userName = config.userName || 'lark-bot';
+    // Keep a synthetic per-app handle instead of overwriting with `botInfo.app_name`
+    // so Chat SDK's text-based `@<userName>` mention detector never false-wakes on
+    // expanded `@Name` mentions or CJK prefix collisions.
+    this._userName = config.userName || `lobehub-${this.platform}-${config.appId}`;
   }
 
   async initialize(chat: ChatInstance): Promise<void> {
     this.chat = chat;
     this.logger = chat.getLogger(this.name);
-    this._userName = chat.getUserName();
 
     // Validate credentials
     await this.api.getTenantAccessToken();
 
-    // Try to fetch bot info for userName/botUserId
-    try {
-      const botInfo = await this.api.getBotInfo();
-      if (botInfo) {
-        if (botInfo.app_name) this._userName = botInfo.app_name;
-        if (botInfo.open_id) this._botUserId = botInfo.open_id;
-      }
-    } catch {
-      // Bot info not critical — continue
-    }
+    // Try to fetch bot info for botUserId / botDisplayName
+    await this.loadBotInfo();
 
     this.logger.info('Initialized %s adapter (botUserId=%s)', this.name, this._botUserId);
   }
@@ -441,19 +297,20 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
       this.p2pChatIds.add(message.chat_id);
     }
 
-    // Extract text content or a media marker. `text` is the only body that
-    // is a plain string; rich text (`post`), cards (`interactive`) and shares
-    // are flattened so a document link pasted with an @mention still reaches
-    // the bot instead of being dropped as "empty".
-    const messageType = message.message_type;
-    const hasStandaloneMedia = MEDIA_MESSAGE_TYPES.has(messageType);
-    const flattened = hasStandaloneMedia
-      ? undefined
-      : flattenLarkMessageContent(messageType, message.content);
-    const hasMedia = hasStandaloneMedia || Boolean(flattened?.imageKeys.length);
-    const messageText = flattened?.text ?? '';
+    if (!this._botUserId) {
+      await this.loadBotInfo();
+    }
 
-    if (!messageText.trim() && !hasMedia) {
+    this.harvestMentionNames(message.mentions);
+
+    const isBotSender = sender.sender_type === 'bot' || sender.sender_type === 'app';
+    const projected = projectLarkWebhookMessage(message, sender, {
+      appId: this.appId,
+      botUserId: this._botUserId,
+      stripLeadingSelfOpenId: !isBotSender ? this._botUserId : undefined,
+    });
+
+    if (!projected.text && !projected.hasMedia && !projected.isBotMentioned) {
       return Response.json({ ok: true });
     }
 
@@ -463,15 +320,12 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     // receive event: 'p2p' for single-chat with the bot, 'group' for groups.
     const threadId = this.encodeThreadId({
       chatId: message.chat_id,
-      chatType:
-        message.chat_type === 'p2p' || message.chat_type === 'group'
-          ? message.chat_type
-          : undefined,
+      chatType: projected.chatType,
       platform: this.platform,
     });
 
     // Create message lazily via factory
-    const messageFactory = () => this.parseRawEvent(message, sender, threadId, messageText);
+    const messageFactory = () => this.parseRawEvent(message, sender, threadId, projected);
 
     // Delegate to Chat SDK pipeline
     this.chat.processMessage(this, threadId, messageFactory, options);
@@ -521,7 +375,7 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     threadId: string,
     options?: FetchOptions,
   ): Promise<FetchResult<LarkRawMessage>> {
-    const { chatId } = this.decodeThreadId(threadId);
+    const { chatId, chatType } = this.decodeThreadId(threadId);
 
     // `backward` (the default) means "the most recent messages", but Feishu's
     // own default sort is ascending — left alone, the first page would be the
@@ -535,7 +389,26 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
       sortType: forward ? 'ByCreateTimeAsc' : 'ByCreateTimeDesc',
     });
 
-    const messages = result.items.map((item: any) => this.parseMessage(item));
+    const humanOpenIds = new Set<string>();
+    for (const item of result.items) {
+      this.harvestMentionNames(item?.mentions);
+      const senderType = item?.sender?.sender_type;
+      const senderId = item?.sender?.id ?? item?.sender?.sender_id?.open_id;
+      if (
+        (senderType === 'user' ||
+          (!senderType && typeof senderId === 'string' && senderId.startsWith('ou_'))) &&
+        typeof senderId === 'string' &&
+        senderId.startsWith('ou_')
+      ) {
+        humanOpenIds.add(senderId);
+      }
+    }
+
+    if (humanOpenIds.size > 0) {
+      await this.resolveSenderNamesBatch(humanOpenIds, chatId, chatType);
+    }
+
+    const messages = result.items.map((item: any) => this.parseMessage(item, threadId));
     if (!forward) messages.reverse();
 
     return {
@@ -569,47 +442,63 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
   // Message parsing
   // ------------------------------------------------------------------
 
-  parseMessage(raw: LarkRawMessage): Message<LarkRawMessage> {
-    const text = MEDIA_MESSAGE_TYPES.has(raw.message_type)
-      ? ''
-      : flattenLarkMessageContent(raw.message_type, raw.content).text;
-
-    // Strip @mention markers
-    const cleanText = text
-      .replaceAll(/@_user_\d+/g, '')
-      .replaceAll('@_all', '')
-      .trim();
-    const formatted = parseMarkdown(cleanText);
-
-    const threadId = this.encodeThreadId({
-      chatId: raw.chat_id,
-      platform: this.platform,
+  parseMessage(raw: LarkRawMessage | LarkWireMessage, threadId?: string): Message<LarkRawMessage> {
+    const decodedThread = threadId ? this.decodeThreadId(threadId) : undefined;
+    const projected = projectLarkRestMessage(raw, {
+      appId: this.appId,
+      botUserId: this._botUserId,
+      defaultChatId: decodedThread?.chatId,
     });
 
+    this.harvestMentionNames((raw as LarkWireMessage).mentions);
+
+    const formatted = parseMarkdown(projected.text);
+
+    const resolvedThreadId =
+      threadId ??
+      this.encodeThreadId({
+        chatId: projected.chatId,
+        chatType: projected.chatType,
+        platform: this.platform,
+      });
+
+    const wireRaw = raw as LarkWireMessage;
+    const isDeleted = projected.deleted || wireRaw.deleted === true;
+
     // Metadata-only attachments — actual binary download happens later, on
-    // demand, in the server-side `Feishu*Client.extractFiles`. See
-    // `extractMediaMetadata` (top of file) for why we don't pre-download.
-    const attachments = extractMediaMetadata(raw);
+    // demand, in the server-side `Feishu*Client.extractFiles`. Never advertise
+    // attachments on recalled/deleted rows.
+    const attachments = isDeleted ? [] : extractMediaMetadata(projected.rawMessage);
+
+    // Normalize REST rows (`msg_type` / `body.content`) so downstream helpers
+    // like `extractMediaMetadata(message.raw)` and `downloadMediaFromRawMessage`
+    // work uniformly while keeping webhook `raw` payloads untouched.
+    const normalizedRaw: LarkRawMessage =
+      wireRaw.message_type === undefined &&
+      wireRaw.content === undefined &&
+      (wireRaw.msg_type !== undefined || wireRaw.body?.content !== undefined)
+        ? ({
+            ...wireRaw,
+            content: wireRaw.body?.content ?? '',
+            message_type: projected.messageType,
+          } as LarkRawMessage)
+        : (raw as LarkRawMessage);
+
+    const author = this.buildParsedAuthor(projected);
 
     return new Message({
       attachments,
-      author: {
-        fullName: 'Unknown',
-        isBot: false,
-        isMe: false,
-        userId: 'unknown',
-        userName: 'unknown',
-      },
+      author,
       formatted,
-      id: raw.message_id,
-      isMention: this.detectBotMention(raw),
+      id: projected.messageId,
+      isMention: projected.isBotMentioned,
       metadata: {
-        dateSent: new Date(Number(raw.create_time)),
+        dateSent: new Date(Number(projected.createTime)),
         edited: false,
       },
-      raw,
-      text: cleanText,
-      threadId,
+      raw: normalizedRaw,
+      text: projected.text,
+      threadId: resolvedThreadId,
     });
   }
 
@@ -693,28 +582,148 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
   // Private helpers
   // ------------------------------------------------------------------
 
+  private async loadBotInfo(): Promise<void> {
+    if (this._botUserId) return;
+    if (this.botInfoInflight) return this.botInfoInflight;
+
+    const now = Date.now();
+    if (now < this.nextBotInfoRetryAt) return;
+
+    const task = (async () => {
+      try {
+        const botInfo = await this.api.getBotInfo();
+        if (botInfo) {
+          if (botInfo.app_name) this._botDisplayName = botInfo.app_name;
+          if (botInfo.open_id) {
+            this._botUserId = botInfo.open_id;
+            this.nextBotInfoRetryAt = 0;
+            return;
+          }
+        }
+        this.nextBotInfoRetryAt = Date.now() + LarkAdapter.BOT_INFO_RETRY_COOLDOWN_MS;
+      } catch (error) {
+        this.nextBotInfoRetryAt = Date.now() + LarkAdapter.BOT_INFO_RETRY_COOLDOWN_MS;
+        this.logger?.warn?.('Failed to fetch bot info: %s', String(error));
+      } finally {
+        this.botInfoInflight = undefined;
+      }
+    })();
+
+    this.botInfoInflight = task;
+    return task;
+  }
+
+  private buildParsedAuthor(projected: ProjectedLarkMessage): Author {
+    const { chatId, isBot, senderId, senderType } = projected;
+
+    if (!senderId && !senderType) {
+      return {
+        fullName: 'Unknown',
+        isBot: false,
+        isMe: false,
+        userId: 'unknown',
+        userName: 'unknown',
+      };
+    }
+
+    if (senderType === 'anonymous') {
+      return {
+        fullName: 'Anonymous',
+        isBot: false,
+        isMe: false,
+        userId: senderId || 'anonymous',
+        userName: 'Anonymous',
+      };
+    }
+
+    const isMe =
+      isBot && Boolean(senderId) && (senderId === this._botUserId || senderId === this.appId);
+
+    if (isBot) {
+      const botName = isMe ? this._botDisplayName || 'Bot' : 'Bot';
+      return {
+        fullName: botName,
+        isBot: true,
+        isMe,
+        userId: senderId || 'bot',
+        userName: botName,
+      };
+    }
+
+    const cachedName = senderId ? this.lookupCachedSenderName(senderId, chatId) : undefined;
+    const displayName = cachedName || senderId || 'Unknown';
+    const resolvedUserId = senderId || 'unknown';
+
+    return {
+      fullName: displayName,
+      isBot: false,
+      isMe: false,
+      userId: resolvedUserId,
+      userName: displayName,
+    };
+  }
+
+  private harvestMentionNames(mentions?: readonly LarkWireMention[]): void {
+    const now = Date.now();
+    for (const mention of parseLarkMentions(mentions)) {
+      if (!mention.openId || !mention.name) continue;
+      if (this._botUserId && mention.openId === this._botUserId) continue;
+      this.senderNameCache.set(
+        mention.openId,
+        { kind: 'name', name: mention.name },
+        LarkAdapter.SENDER_NAME_TTL_MS,
+        now,
+      );
+    }
+  }
+
+  private lookupCachedSenderName(openId: string, chatId?: string): string | undefined {
+    const now = Date.now();
+    const cached = this.senderNameCache.get(openId, now);
+    if (cached?.kind === 'name') return cached.name;
+    if (chatId) {
+      const roster = this.chatRosterCache.get(chatId, now);
+      const fromRoster = roster && !roster.denied ? roster.members.get(openId) : undefined;
+      if (fromRoster) return fromRoster;
+    }
+    return undefined;
+  }
+
   private async parseRawEvent(
     message: LarkMessageBody,
     sender: { sender_id?: { open_id?: string }; sender_type: string },
     threadId: string,
-    messageText: string,
+    projected: ProjectedLarkMessage,
   ): Promise<Message<LarkRawMessage>> {
-    const cleanText = messageText
-      .replaceAll(/@_user_\d+/g, '')
-      .replaceAll('@_all', '')
-      .trim();
-    const formatted = parseMarkdown(cleanText);
+    const formatted = parseMarkdown(projected.text);
 
     const openId = sender.sender_id?.open_id ?? '';
     const isBot = sender.sender_type === 'bot' || sender.sender_type === 'app';
+    const isMe = isBot && Boolean(openId) && openId === this._botUserId;
 
-    // Resolve user display name via contact API (cached, graceful degradation)
-    const displayName = (openId ? await this.resolveSenderName(openId) : undefined) || openId;
+    let displayName: string;
+    if (isBot) {
+      if (isMe) {
+        displayName = this._botDisplayName || openId;
+      } else {
+        displayName =
+          (openId && this.resolveUserNameHook
+            ? await this.resolveUserNameHook(openId, message.chat_id)
+            : undefined) ||
+          openId ||
+          'Bot';
+      }
+    } else {
+      displayName =
+        (openId
+          ? await this.resolveSenderName(openId, message.chat_id, projected.chatType)
+          : undefined) || openId;
+    }
 
     const author: Author = {
       fullName: displayName,
       isBot,
-      isMe: isBot && Boolean(openId) && openId === this._botUserId,
+      isMe,
       userId: openId,
       userName: displayName,
     };
@@ -729,62 +738,271 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
       author,
       formatted,
       id: message.message_id,
-      isMention: this.detectBotMention(message),
+      isMention: projected.isBotMentioned,
       metadata: {
         dateSent: new Date(Number(message.create_time)),
         edited: false,
       },
       raw: message,
-      text: cleanText,
+      text: projected.text,
       threadId,
     });
   }
 
-  /**
-   * Detect whether the bot is @-mentioned in a Lark message.
-   *
-   * Lark renders @-mentions in raw text as `@_user_N` placeholders that the
-   * adapter strips before display, so the Chat SDK's text-based mention
-   * detection (which regexes `@username`) never matches. The authoritative
-   * signal is the `mentions[]` array on the event payload — each entry has
-   * the mentioned user's `open_id`. We compare against the bot's own
-   * `_botUserId` (loaded during `initialize()` via `getBotInfo`).
-   *
-   * Returns false when `_botUserId` is unknown (e.g. bot info fetch failed)
-   * to avoid false positives from comparing against `undefined`.
-   */
-  private detectBotMention(message: LarkMessageBody): boolean {
-    const botUserId = this._botUserId;
-    if (!botUserId) return false;
-    return message.mentions?.some((m) => m.id?.open_id === botUserId) === true;
-  }
-
-  private async resolveSenderName(openId: string): Promise<string | undefined> {
-    // Skip API calls if we already know permission is denied
-    if (this.senderNamePermissionDenied) return undefined;
+  private async resolveSenderNamesBatch(
+    openIds: ReadonlySet<string>,
+    chatId?: string,
+    chatType?: string,
+  ): Promise<void> {
+    if (openIds.size === 0) return;
 
     const now = Date.now();
-    const cached = this.senderNameCache.get(openId);
-    if (cached && cached.expireAt > now) return cached.name;
+    const unresolved = new Set<string>();
+    for (const openId of openIds) {
+      const cached = this.senderNameCache.get(openId, now);
+      if (cached?.kind === 'name') continue;
+      unresolved.add(openId);
+    }
+    if (unresolved.size === 0) return;
+
+    // Always consult the cached/fetched group chat-member roster BEFORE
+    // Contact `getUserInfo` whenever `chatId` is available on a non-P2P chat.
+    const isGroupChat = Boolean(chatId) && chatType !== 'p2p';
+    if (isGroupChat && chatId) {
+      await this.populateChatRoster(chatId, unresolved);
+    }
+
+    const remaining: string[] = [];
+    const afterRosterNow = Date.now();
+    for (const openId of unresolved) {
+      const cached = this.senderNameCache.get(openId, afterRosterNow);
+      if (cached?.kind === 'name') continue;
+      if (
+        cached?.kind === 'out_of_scope' &&
+        !this.resolveUserNameHook &&
+        !this.resolveMemberNameHook
+      ) {
+        continue;
+      }
+      remaining.push(openId);
+    }
+    if (remaining.length === 0) return;
+
+    const hasHooks = Boolean(this.resolveUserNameHook || this.resolveMemberNameHook);
+
+    // Probe the first unresolved open_id before fanning out: if Contact lookup
+    // trips 99991672 (app-wide permission denial), skip all remaining lookups
+    // immediately (1 request total instead of up to 50).
+    const [first, ...rest] = remaining;
+    await this.resolveViaHooksOrContact(first, chatId);
+
+    if (rest.length === 0) return;
+    if (!hasHooks && Date.now() < this.contactPermissionDeniedUntil) return;
+
+    let cursor = 0;
+    const workerCount = Math.min(LarkAdapter.CONTACT_LOOKUP_CONCURRENCY, rest.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (cursor < rest.length) {
+          const openId = rest[cursor++];
+          if (!hasHooks && Date.now() < this.contactPermissionDeniedUntil) return;
+          await this.resolveViaHooksOrContact(openId, chatId);
+        }
+      }),
+    );
+  }
+
+  private async resolveSenderName(
+    openId: string,
+    chatId?: string,
+    chatType?: string,
+  ): Promise<string | undefined> {
+    const now = Date.now();
+    const cached = this.senderNameCache.get(openId, now);
+    if (cached?.kind === 'name') return cached.name;
+
+    const hookName = await this.resolveViaHooks(openId, chatId);
+    if (hookName) return hookName;
+
+    const isGroupChat = Boolean(chatId) && chatType !== 'p2p';
+    if (isGroupChat && chatId) {
+      await this.populateChatRoster(chatId, new Set([openId]));
+      const fromRoster = this.senderNameCache.get(openId);
+      if (fromRoster?.kind === 'name') return fromRoster.name;
+    }
+
+    return this.resolveContactName(openId);
+  }
+
+  private async resolveViaHooks(openId: string, chatId?: string): Promise<string | undefined> {
+    if (this.resolveUserNameHook) {
+      try {
+        const name = await this.resolveUserNameHook(openId, chatId);
+        if (name) {
+          this.senderNameCache.set(openId, { kind: 'name', name }, LarkAdapter.SENDER_NAME_TTL_MS);
+          return name;
+        }
+      } catch (error) {
+        console.error('[adapter-lark] resolveUserName hook failed:', error);
+      }
+    }
+
+    if (chatId && this.resolveMemberNameHook) {
+      try {
+        const name = await this.resolveMemberNameHook(chatId, openId);
+        if (name) {
+          this.senderNameCache.set(openId, { kind: 'name', name }, LarkAdapter.SENDER_NAME_TTL_MS);
+          return name;
+        }
+      } catch (error) {
+        console.error('[adapter-lark] resolveMemberName hook failed:', error);
+      }
+    }
+
+    return undefined;
+  }
+
+  private async resolveViaHooksOrContact(
+    openId: string,
+    chatId?: string,
+  ): Promise<string | undefined> {
+    const hookName = await this.resolveViaHooks(openId, chatId);
+    if (hookName) return hookName;
+    return this.resolveContactName(openId);
+  }
+
+  private async resolveContactName(openId: string): Promise<string | undefined> {
+    const now = Date.now();
+    const cached = this.senderNameCache.get(openId, now);
+    if (cached?.kind === 'name') return cached.name;
+    if (cached?.kind === 'out_of_scope') return undefined;
+    if (now < this.contactPermissionDeniedUntil) return undefined;
 
     try {
       const info = await this.api.getUserInfo(openId);
       if (info?.name) {
-        this.senderNameCache.set(openId, {
-          expireAt: now + LarkAdapter.SENDER_NAME_TTL_MS,
-          name: info.name,
-        });
+        this.senderNameCache.set(
+          openId,
+          { kind: 'name', name: info.name },
+          LarkAdapter.SENDER_NAME_TTL_MS,
+        );
         return info.name;
       }
-      return undefined;
     } catch (err) {
+      const code = larkErrorCode(err);
       const msg = String(err);
-      // Mark permission denied to avoid repeated failing calls
-      if (msg.includes('99991672') || msg.includes('Access denied')) {
-        this.senderNamePermissionDenied = true;
-        console.warn('[adapter-lark] sender name resolution disabled: missing contact permission');
+      if (code === 99_991_672 || msg.includes('Access denied')) {
+        this.contactPermissionDeniedUntil = Date.now() + LarkAdapter.SENDER_NAME_TTL_MS;
+        console.warn(
+          '[adapter-lark] contact user lookup paused for 10m: missing contact permission',
+        );
+      } else if (code === 41_050) {
+        this.senderNameCache.set(openId, { kind: 'out_of_scope' }, LarkAdapter.SENDER_NAME_TTL_MS);
       }
-      return undefined;
+    }
+
+    return undefined;
+  }
+
+  private async populateChatRoster(
+    chatId: string,
+    neededOpenIds: ReadonlySet<string>,
+  ): Promise<void> {
+    if (neededOpenIds.size === 0 || typeof this.api.listChatMembers !== 'function') return;
+
+    const copyMatchedToSenderCache = (roster: CachedChatRoster): Set<string> => {
+      const now = Date.now();
+      const remaining = new Set<string>();
+      for (const openId of neededOpenIds) {
+        const hit = this.senderNameCache.get(openId, now);
+        if (hit?.kind === 'name') continue;
+        const memberName = roster.members.get(openId);
+        if (memberName) {
+          this.senderNameCache.set(
+            openId,
+            { kind: 'name', name: memberName },
+            LarkAdapter.SENDER_NAME_TTL_MS,
+            now,
+          );
+        } else {
+          remaining.add(openId);
+        }
+      }
+      return remaining;
+    };
+
+    while (true) {
+      const inflight = this.chatRosterInflight.get(chatId);
+      if (inflight) {
+        await inflight;
+      }
+
+      const current = this.chatRosterCache.get(chatId);
+      if (current?.denied) return;
+
+      const remaining = current ? copyMatchedToSenderCache(current) : neededOpenIds;
+      if (remaining.size === 0) return;
+
+      const canFetchMore =
+        !current ||
+        (current.hasMore &&
+          current.fetchedPages < LarkAdapter.CHAT_ROSTER_MAX_PAGES &&
+          Boolean(current.pageToken));
+      if (!canFetchMore) return;
+
+      if (this.chatRosterInflight.has(chatId)) continue;
+
+      const previousPages = current?.fetchedPages ?? 0;
+      const pageToken = current?.pageToken;
+      const task = (async () => {
+        const base: CachedChatRoster = current ?? {
+          fetchedPages: 0,
+          hasMore: false,
+          members: new Map<string, string>(),
+        };
+        try {
+          const page = await this.api.listChatMembers(chatId, {
+            pageSize: LarkAdapter.CHAT_ROSTER_PAGE_SIZE,
+            pageToken,
+          });
+          for (const item of page.items) {
+            if (item?.member_id && item?.name) {
+              base.members.set(item.member_id, item.name);
+            }
+          }
+          base.fetchedPages += 1;
+          base.hasMore = Boolean(page.hasMore && page.pageToken);
+          base.pageToken = page.pageToken;
+          this.chatRosterCache.set(chatId, base, LarkAdapter.SENDER_NAME_TTL_MS);
+        } catch (err) {
+          if (isLarkRosterPermissionError(err)) {
+            this.chatRosterCache.set(
+              chatId,
+              {
+                denied: true,
+                fetchedPages: base.fetchedPages,
+                hasMore: false,
+                members: base.members,
+              },
+              LarkAdapter.SENDER_NAME_TTL_MS,
+            );
+          } else {
+            console.error(`[adapter-lark] listChatMembers failed for chat=${chatId}:`, err);
+          }
+        } finally {
+          this.chatRosterInflight.delete(chatId);
+        }
+      })();
+
+      this.chatRosterInflight.set(chatId, task);
+      await task;
+
+      const after = this.chatRosterCache.get(chatId);
+      if (!after) return;
+      if (!after.denied) {
+        copyMatchedToSenderCache(after);
+      }
+      if (after.denied || after.fetchedPages === previousPages) return;
     }
   }
 

@@ -220,4 +220,107 @@ describe('flattenLarkMessageContent', () => {
       text: '',
     });
   });
+
+  it('strips leading self at-tags in post bodies when stripLeadingSelfOpenId is set', () => {
+    const slashPost = {
+      content: [
+        [
+          { tag: 'at', user_id: 'ou_self', user_name: 'MyBot' },
+          { tag: 'text', text: ' /new' },
+        ],
+      ],
+      title: '',
+    };
+    expect(
+      flattenLarkMessageContent('post', slashPost, { stripLeadingSelfOpenId: 'ou_self' }).text,
+    ).toBe('/new');
+
+    const chainPost = {
+      content_v2: [
+        [
+          { tag: 'at', user_id: 'ou_self', user_name: 'MyBot' },
+          { tag: 'text', text: '\u2005' },
+          { tag: 'at', user_id: 'ou_alice', user_name: 'Alice' },
+          { tag: 'text', text: ' hi' },
+        ],
+      ],
+    };
+    expect(
+      flattenLarkMessageContent('post', chainPost, { stripLeadingSelfOpenId: 'ou_self' }).text,
+    ).toBe('@Alice hi');
+  });
+
+  it('resolves keyed at nodes, markdown <at> tags, and avoids double-expanding display names containing @_user_k', () => {
+    const mentions = [
+      { id: 'ou_bot', key: '@_user_1', name: 'Bot', openId: 'ou_bot' },
+      { id: 'ou_alice', key: '@_user_2', name: 'Alice', openId: 'ou_alice' },
+    ];
+
+    // 1. Keyed at nodes with empty user_name (Feishu receive wire format)
+    const keyedPost = {
+      content: [
+        [
+          { tag: 'at', user_id: '@_user_1', user_name: '' },
+          { tag: 'at', user_id: '@_user_2', user_name: '' },
+          { tag: 'text', text: ' hi' },
+        ],
+      ],
+      title: '',
+    };
+    expect(
+      flattenLarkMessageContent('post', keyedPost, {
+        mentions,
+        stripLeadingSelfOpenId: 'ou_bot',
+      }).text,
+    ).toBe('@Alice hi');
+
+    // 2. Markdown content_v2 inline <at> tags with key or open_id
+    expect(
+      flattenLarkMessageContent(
+        'post',
+        { content_v2: [[{ tag: 'md', text: '<at user_id="@_user_1">Bot</at> /new' }]] },
+        { mentions, stripLeadingSelfOpenId: 'ou_bot' },
+      ).text,
+    ).toBe('/new');
+
+    expect(
+      flattenLarkMessageContent(
+        'post',
+        { content_v2: [[{ tag: 'md', text: '<at user_id="ou_bot">Bot</at> /new' }]] },
+        { mentions, stripLeadingSelfOpenId: 'ou_bot' },
+      ).text,
+    ).toBe('/new');
+
+    expect(
+      flattenLarkMessageContent(
+        'post',
+        {
+          content_v2: [
+            [
+              {
+                tag: 'md',
+                text: '<at id="ou_bot">Bot</at> <at user_id="@_user_2">Alice</at> check this',
+              },
+            ],
+          ],
+        },
+        { mentions, stripLeadingSelfOpenId: 'ou_bot' },
+      ).text,
+    ).toBe('@Alice check this');
+
+    // 3. Display name literally containing @_user_2 is never re-expanded
+    const trickMentions = [
+      { id: 'ou_alice', key: '@_user_1', name: 'Alice @_user_2', openId: 'ou_alice' },
+      { id: 'ou_bob', key: '@_user_2', name: 'Bob', openId: 'ou_bob' },
+    ];
+    expect(
+      flattenLarkMessageContent(
+        'post',
+        {
+          content: [[{ tag: 'at', user_id: '@_user_1', user_name: 'Alice @_user_2' }]],
+        },
+        { mentions: trickMentions },
+      ).text,
+    ).toBe('@Alice @_user_2');
+  });
 });

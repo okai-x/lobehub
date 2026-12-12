@@ -39,21 +39,33 @@ import type {
 } from '@lobechat/builtin-tool-message/executionRuntime';
 import type { LarkApiClient, LarkDocLink } from '@lobechat/chat-adapter-feishu';
 import {
-  flattenLarkMessageContent,
   parseLarkDocUrl,
+  projectLarkRestMessage,
   supportedFeishuEmojiTypes,
   toFeishuEmojiType,
 } from '@lobechat/chat-adapter-feishu';
 import { DEFAULT_BOT_HISTORY_LIMIT } from '@lobechat/const';
 import { TRPCError } from '@trpc/server';
 
+import type { LobeChatDatabase } from '@/database/type';
 import type { MessageRuntimeService } from '@/server/services/toolExecution/serverRuntimes/message/adapters/types';
 import { PlatformUnsupportedError } from '@/server/services/toolExecution/serverRuntimes/message/PlatformUnsupportedError';
 
 import type { AttachmentSendResult } from '../attachmentDelivery';
 import { attachmentDeliveryState, warnAttachmentFailures } from '../attachmentDelivery';
 import { MAX_FEISHU_DOCUMENT_CHARS, MAX_FEISHU_HISTORY_LIMIT } from './const';
+import { resolveFeishuMessageAuthors } from './identityDirectory';
 import { sendFeishuAttachments } from './sendAttachments';
+
+export interface FeishuMessageServiceIdentityOptions {
+  applicationId?: string;
+  callerAgentId?: string | null;
+  callerAgentVisibility?: 'private' | 'public' | null;
+  currentAgentName?: string | null;
+  db?: LobeChatDatabase;
+  userId?: string;
+  workspaceId?: string | null;
+}
 
 /**
  * Feishu/Lark error codes that make a history read fail for a *configuration*
@@ -90,33 +102,6 @@ const explainHistoryReadError = (error: unknown): Error => {
   const code = Object.keys(HISTORY_READ_ERROR_HINTS).find((c) => message.includes(c));
   if (!code) return error instanceof Error ? error : new Error(message);
   return new Error(`${message} — ${HISTORY_READ_ERROR_HINTS[code]}.`);
-};
-
-/**
- * Normalize a Feishu/Lark message object to MessageItem.
- */
-const toMessageItem = (msg: any): MessageItem => {
-  // History rows carry `msg_type` (receive events say `message_type`). Only
-  // `text` bodies are a plain string; rich text and cards — which is how
-  // meeting minutes and other documents land in a chat — are flattened so
-  // the model sees their text AND the document links, instead of ''.
-  const { text: content } = flattenLarkMessageContent(
-    msg.msg_type ?? msg.message_type,
-    msg.body?.content ?? '{}',
-  );
-
-  return {
-    author: {
-      id: msg.sender?.id ?? '',
-      name: msg.sender?.sender_type === 'user' ? (msg.sender?.id ?? 'User') : 'Bot',
-    },
-    content,
-    id: msg.message_id ?? '',
-    replyTo: msg.parent_id ?? msg.root_id ?? undefined,
-    timestamp: msg.create_time
-      ? new Date(Number(msg.create_time)).toISOString()
-      : new Date().toISOString(),
-  };
 };
 
 /**
@@ -202,13 +187,16 @@ const UNREADABLE_KIND_HINTS: Partial<Record<LarkDocLink['kind'], string>> = {
 };
 
 export class FeishuMessageService implements MessageRuntimeService {
-  private platformName: string;
+  private readonly identityOptions: FeishuMessageServiceIdentityOptions;
+  private readonly platformName: 'feishu' | 'lark';
 
   constructor(
     private api: LarkApiClient,
     platformName: 'feishu' | 'lark' = 'feishu',
+    identityOptions: FeishuMessageServiceIdentityOptions = {},
   ) {
     this.platformName = platformName;
+    this.identityOptions = identityOptions;
   }
 
   // ==================== Core Message Operations ====================
@@ -253,7 +241,32 @@ export class FeishuMessageService implements MessageRuntimeService {
       .catch((error) => {
         throw explainHistoryReadError(error);
       });
-    const messages = result.items.map(toMessageItem).reverse();
+    const items = [...result.items].reverse();
+    const authors = await resolveFeishuMessageAuthors(items, {
+      api: this.api,
+      applicationId: this.identityOptions.applicationId ?? '',
+      callerAgentId: this.identityOptions.callerAgentId,
+      callerAgentVisibility: this.identityOptions.callerAgentVisibility,
+      chatId: params.channelId,
+      currentAgentName: this.identityOptions.currentAgentName,
+      db: this.identityOptions.db,
+      platform: this.platformName,
+      userId: this.identityOptions.userId,
+      workspaceId: this.identityOptions.workspaceId,
+    });
+    const messages: MessageItem[] = items.map((msg, index) => {
+      const projected = projectLarkRestMessage(msg, { defaultChatId: params.channelId });
+      return {
+        author: authors[index],
+        content: projected.text,
+        id: projected.messageId,
+        replyTo: projected.parentId ?? projected.rootId ?? undefined,
+        timestamp:
+          projected.createTime && projected.createTime !== '0'
+            ? new Date(Number(projected.createTime)).toISOString()
+            : new Date().toISOString(),
+      };
+    });
     return {
       channelId: params.channelId,
       hasMore: result.hasMore,

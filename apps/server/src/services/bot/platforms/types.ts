@@ -1,5 +1,6 @@
 import type { Chat, Message } from 'chat';
 
+import type { LobeChatDatabase } from '@/database/type';
 import type { AttachmentSource } from '@/server/services/aiAgent/ingestAttachment';
 
 // ============================================================================
@@ -555,10 +556,13 @@ export interface BotPlatformRedisClient {
 }
 
 export interface BotPlatformRuntimeContext {
+  agentId?: string;
   appUrl?: string;
+  db?: LobeChatDatabase;
   redisClient?: BotPlatformRedisClient;
   registerByToken?: (token: string) => void;
   userId?: string;
+  workspaceId?: string | null;
 }
 
 // --------------- Validation ---------------

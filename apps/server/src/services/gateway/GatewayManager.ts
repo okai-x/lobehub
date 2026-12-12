@@ -7,6 +7,7 @@ import {
 import { getServerDB } from '@/database/core/db-adaptor';
 import type { DecryptedBotProvider } from '@/database/models/agentBotProvider';
 import { AgentBotProviderModel } from '@/database/models/agentBotProvider';
+import type { LobeChatDatabase } from '@/database/type';
 import { getAgentRuntimeRedisClient } from '@/server/modules/AgentRuntime/redis';
 import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
 import {
@@ -122,7 +123,7 @@ export class GatewayManager {
       return;
     }
 
-    const client = this.createClient(platform, provider);
+    const client = this.createClient(platform, provider, serverDB);
     if (!client) {
       log('Unsupported platform: %s', platform);
       return;
@@ -253,7 +254,7 @@ export class GatewayManager {
       }
 
       try {
-        const client = this.createClient(platform, provider);
+        const client = this.createClient(platform, provider, serverDB);
         if (!client) {
           log('Sync: createClient returned null for %s', key);
           continue;
@@ -281,7 +282,11 @@ export class GatewayManager {
   // Factory
   // ------------------------------------------------------------------
 
-  private createClient(platform: string, provider: DecryptedBotProvider): PlatformClient | null {
+  private createClient(
+    platform: string,
+    provider: DecryptedBotProvider,
+    serverDB?: LobeChatDatabase,
+  ): PlatformClient | null {
     const def = this.definitionByPlatform.get(platform);
     if (!def) {
       log('No definition registered for platform: %s', platform);
@@ -291,9 +296,12 @@ export class GatewayManager {
     const { config } = resolveBotProviderConfig(def, provider);
 
     const context: BotPlatformRuntimeContext = {
+      agentId: provider.agentId,
       appUrl: process.env.APP_URL,
+      db: serverDB,
       redisClient: getAgentRuntimeRedisClient() as any,
       userId: provider.userId,
+      workspaceId: provider.workspaceId,
     };
 
     return def.clientFactory.createClient(config, context);

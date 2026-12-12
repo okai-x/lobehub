@@ -170,7 +170,7 @@ const resolveCredentials = async (
   providerModel: AgentBotProviderModel,
   platform: string,
   userId: string,
-): Promise<{ applicationId: string; credentials: Record<string, string> }> => {
+): Promise<{ agentId: string; applicationId: string; credentials: Record<string, string> }> => {
   const providers = await providerModel.query({ platform });
   const enabled = providers.filter((p) => p.enabled && p.credentials);
   if (enabled.length === 0) {
@@ -198,7 +198,11 @@ const resolveCredentials = async (
     userId,
     workspaceId: usable.workspaceId ?? undefined,
   });
-  return { applicationId: usable.applicationId, credentials: usable.credentials! };
+  return {
+    agentId: usable.agentId,
+    applicationId: usable.applicationId,
+    credentials: usable.credentials!,
+  };
 };
 
 /** Platforms the message tool can reach through a per-agent bot provider. */
@@ -236,13 +240,24 @@ export const messageRuntime: ServerRuntimeRegistration = {
     const userId = context.userId;
     const serverDB = context.serverDB;
 
+    const identityOptions = {
+      callerAgentId: context.agentId,
+      callerAgentVisibility: context.agentVisibility,
+      db: serverDB,
+      userId,
+      workspaceId: context.workspaceId,
+    };
+
     const serviceForProvider = async (platform: string) => {
       const { applicationId, credentials } = await resolveCredentials(
         providerModel,
         platform,
         userId,
       );
-      return createMessageServiceForCredentials(platform, applicationId, credentials, { userId });
+      return createMessageServiceForCredentials(platform, applicationId, credentials, {
+        ...identityOptions,
+        applicationId,
+      });
     };
 
     const serviceFactories: Record<string, () => Promise<MessageRuntimeService>> =
@@ -314,7 +329,11 @@ export const messageRuntime: ServerRuntimeRegistration = {
       botContext: ChatTopicBotContext,
     ): Promise<ResolvedMessageTarget | undefined> => {
       if (botContext.messengerInstallationKey) {
-        return resolveMessengerKeyTarget(botContext.platform, botContext.messengerInstallationKey);
+        return resolveMessengerKeyTarget(
+          botContext.platform,
+          botContext.messengerInstallationKey,
+          identityOptions,
+        );
       }
       const provider = await providerModel.findEnabledByApplicationId(
         botContext.platform,
@@ -335,7 +354,12 @@ export const messageRuntime: ServerRuntimeRegistration = {
           provider.platform,
           provider.applicationId,
           provider.credentials as Record<string, any>,
-          { userId },
+          {
+            ...identityOptions,
+            applicationId: provider.applicationId,
+            callerAgentId: identityOptions.callerAgentId ?? provider.agentId,
+            workspaceId: context.workspaceId ?? provider.workspaceId,
+          },
         ),
         settings: {},
       };
@@ -386,7 +410,7 @@ export const messageRuntime: ServerRuntimeRegistration = {
 
       if (botId) {
         return cachedRoute(`bot:${botId}`, async () => {
-          const target = await resolveBotMessageTarget(providerModel, botId, { userId });
+          const target = await resolveBotMessageTarget(providerModel, botId, identityOptions);
           assertTargetPlatform(target, params, `Bot ${botId}`);
           await assertBotFeatureAccess({
             action: 'runtime',
@@ -402,7 +426,13 @@ export const messageRuntime: ServerRuntimeRegistration = {
       if (messengerInstallationId) {
         return cachedRoute(`messenger:${messengerInstallationId}`, async () => {
           const target = await resolveMessengerInstallTarget(
-            { serverDB, userId },
+            {
+              callerAgentId: context.agentId,
+              callerAgentVisibility: context.agentVisibility,
+              serverDB,
+              userId,
+              workspaceId: context.workspaceId,
+            },
             messengerInstallationId,
           );
           assertTargetPlatform(target, params, `Messenger connection ${messengerInstallationId}`);

@@ -5,6 +5,63 @@ const BASE_URLS: Record<string, string> = {
 
 const MAX_TEXT_LENGTH = 4000;
 
+export class LarkApiError extends Error {
+  readonly code?: number;
+  readonly httpStatus: number;
+  readonly permissionViolations?: string[];
+
+  constructor(
+    message: string,
+    options: { code?: number; httpStatus: number; permissionViolations?: string[] },
+  ) {
+    super(message);
+    this.name = 'LarkApiError';
+    this.code = options.code;
+    this.httpStatus = options.httpStatus;
+    this.permissionViolations = options.permissionViolations;
+  }
+}
+
+export function larkErrorCode(error: unknown): number | undefined {
+  if (error instanceof LarkApiError && typeof error.code === 'number') {
+    return error.code;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  const jsonCode = /"code"\s*:\s*(\d+)/.exec(message);
+  if (jsonCode) return Number(jsonCode[1]);
+  const apiFailed = /failed:\s*(?:\d{3}\s+)?(\d{4,})\b/.exec(message);
+  if (apiFailed) return Number(apiFailed[1]);
+  const standalone = /\b(99991672|230027|232033|41050)\b/.exec(message);
+  if (standalone) return Number(standalone[1]);
+  return undefined;
+}
+
+const LARK_ROSTER_PERMISSION_ERROR_CODES = new Set([230_027, 232_033, 99_991_672]);
+
+/**
+ * Classify Lark/Feishu chat-member roster errors (`GET /im/v1/chats/:id/members`)
+ * that represent a non-transient permission denial rather than a retryable failure:
+ * - `230027`: missing permission scope
+ * - `232033`: external-group chat-members permission denial
+ * - `99991672`: app lacks required API scope
+ * - or explicit permission-violation / access-denied error payloads.
+ */
+export function isLarkRosterPermissionError(error: unknown): boolean {
+  const code = larkErrorCode(error);
+  if (code !== undefined && LARK_ROSTER_PERMISSION_ERROR_CODES.has(code)) {
+    return true;
+  }
+  if (error instanceof LarkApiError && error.permissionViolations?.length) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    message.includes('Access denied') ||
+    message.includes('Permission denied') ||
+    message.includes('permission_violations')
+  );
+}
+
 /**
  * `LARK_API_BASE_URL` redirects every call (auth included) to a stand-in Open
  * API — the seam a local acceptance run uses to drive the real client without
@@ -139,6 +196,26 @@ export class LarkApiClient {
   async getChatInfo(chatId: string): Promise<any> {
     const data = await this.call('GET', `/im/v1/chats/${chatId}`, {});
     return data.data;
+  }
+
+  async listChatMembers(
+    chatId: string,
+    options?: { pageSize?: number; pageToken?: string },
+  ): Promise<{
+    hasMore: boolean;
+    items: Array<{ member_id: string; name: string }>;
+    pageToken?: string;
+  }> {
+    const params = new URLSearchParams({ member_id_type: 'open_id' });
+    if (options?.pageSize) params.set('page_size', String(options.pageSize));
+    if (options?.pageToken) params.set('page_token', options.pageToken);
+
+    const data = await this.call('GET', `/im/v1/chats/${chatId}/members?${params.toString()}`, {});
+    return {
+      hasMore: Boolean(data.data?.has_more),
+      items: Array.isArray(data.data?.items) ? data.data.items : [],
+      pageToken: data.data?.page_token || undefined,
+    };
   }
 
   async getBotInfo(): Promise<any> {
@@ -387,12 +464,21 @@ export class LarkApiClient {
 
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(`Lark auth failed: ${response.status} ${text}`);
+      const parsed = LarkApiClient.parseJsonBody(text);
+      throw new LarkApiError(`Lark auth failed: ${response.status} ${text}`, {
+        code: typeof parsed?.code === 'number' ? parsed.code : undefined,
+        httpStatus: response.status,
+        permissionViolations: LarkApiClient.collectPermissionViolations(parsed?.error),
+      });
     }
 
     const data: any = await response.json();
     if (data.code !== 0) {
-      throw new Error(`Lark auth error: ${data.code} ${data.msg}`);
+      throw new LarkApiError(`Lark auth error: ${data.code} ${data.msg}`, {
+        code: typeof data.code === 'number' ? data.code : undefined,
+        httpStatus: response.status,
+        permissionViolations: LarkApiClient.collectPermissionViolations(data.error),
+      });
     }
 
     this.cachedToken = data.tenant_access_token;
@@ -442,6 +528,25 @@ export class LarkApiClient {
     return parts.length > 0 ? ` (${parts.join('; ')})` : '';
   }
 
+  private static collectPermissionViolations(error: any): string[] | undefined {
+    if (!error || typeof error !== 'object' || !Array.isArray(error.permission_violations)) {
+      return undefined;
+    }
+    const scopes = error.permission_violations
+      .map((v: any) => v?.subject ?? v?.type)
+      .filter((s: unknown): s is string => typeof s === 'string' && s.length > 0);
+    return scopes.length > 0 ? scopes : undefined;
+  }
+
+  private static parseJsonBody(text: string): Record<string, any> | undefined {
+    try {
+      const parsed = JSON.parse(text);
+      return parsed && typeof parsed === 'object' ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   private async call(method: string, path: string, body: Record<string, unknown>): Promise<any> {
     const token = await this.getTenantAccessToken();
     const url = `${this.baseUrl}${path}`;
@@ -462,14 +567,24 @@ export class LarkApiClient {
 
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(`Lark API ${method} ${path} failed: ${response.status} ${text}`);
+      const parsed = LarkApiClient.parseJsonBody(text);
+      throw new LarkApiError(`Lark API ${method} ${path} failed: ${response.status} ${text}`, {
+        code: typeof parsed?.code === 'number' ? parsed.code : undefined,
+        httpStatus: response.status,
+        permissionViolations: LarkApiClient.collectPermissionViolations(parsed?.error),
+      });
     }
 
     const data: any = await response.json();
 
     if (data.code !== 0) {
-      throw new Error(
+      throw new LarkApiError(
         `Lark API ${method} ${path} failed: ${data.code} ${data.msg}${LarkApiClient.describeError(data.error)}`,
+        {
+          code: typeof data.code === 'number' ? data.code : undefined,
+          httpStatus: response.status,
+          permissionViolations: LarkApiClient.collectPermissionViolations(data.error),
+        },
       );
     }
 
@@ -493,12 +608,21 @@ export class LarkApiClient {
 
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(`Lark API multipart POST ${path} failed: ${response.status} ${text}`);
+      const parsed = LarkApiClient.parseJsonBody(text);
+      throw new LarkApiError(`Lark API multipart POST ${path} failed: ${response.status} ${text}`, {
+        code: typeof parsed?.code === 'number' ? parsed.code : undefined,
+        httpStatus: response.status,
+        permissionViolations: LarkApiClient.collectPermissionViolations(parsed?.error),
+      });
     }
 
     const data: any = await response.json();
     if (data.code !== 0) {
-      throw new Error(`Lark API multipart POST ${path} failed: ${data.code} ${data.msg}`);
+      throw new LarkApiError(`Lark API multipart POST ${path} failed: ${data.code} ${data.msg}`, {
+        code: typeof data.code === 'number' ? data.code : undefined,
+        httpStatus: response.status,
+        permissionViolations: LarkApiClient.collectPermissionViolations(data.error),
+      });
     }
     return data;
   }
