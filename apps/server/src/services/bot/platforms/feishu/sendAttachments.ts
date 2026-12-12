@@ -1,4 +1,5 @@
-import type { LarkApiClient } from '@lobechat/chat-adapter-feishu';
+import type { LarkApiClient, LarkThreadReplyTarget } from '@lobechat/chat-adapter-feishu';
+import { replyLarkMedia, resolveLarkThreadReplyTarget } from '@lobechat/chat-adapter-feishu';
 import debug from 'debug';
 
 import type { AttachmentFailure, AttachmentSendResult } from '../attachmentDelivery';
@@ -60,7 +61,11 @@ export const sendFeishuAttachments = async (
   api: LarkApiClient,
   chatId: string,
   attachments: BotMessageAttachment[],
+  replyTarget?: LarkThreadReplyTarget,
 ): Promise<AttachmentSendResult> => {
+  const resolvedReplyTarget = replyTarget
+    ? await resolveLarkThreadReplyTarget(api, replyTarget)
+    : undefined;
   let delivered = 0;
   const failures: AttachmentFailure[] = [];
   for (const [index, att] of attachments.entries()) {
@@ -80,13 +85,23 @@ export const sendFeishuAttachments = async (
       const filename = fallbackFilename(att, index);
       if (att.type === 'image') {
         const { image_key } = await api.uploadImage(buffer, filename);
-        await api.sendMessageWithMsgType(chatId, 'image', JSON.stringify({ image_key }));
+        const payload = JSON.stringify({ image_key });
+        if (resolvedReplyTarget) {
+          await replyLarkMedia(api, resolvedReplyTarget, 'image', payload);
+        } else {
+          await api.sendMessageWithMsgType(chatId, 'image', payload);
+        }
       } else {
         const fileType = inferFeishuFileType(att);
         const { file_key } = await api.uploadFile(buffer, filename, fileType);
         const msgType: 'file' | 'media' | 'audio' =
           att.type === 'video' ? 'media' : att.type === 'audio' ? 'audio' : 'file';
-        await api.sendMessageWithMsgType(chatId, msgType, JSON.stringify({ file_key }));
+        const payload = JSON.stringify({ file_key });
+        if (resolvedReplyTarget) {
+          await replyLarkMedia(api, resolvedReplyTarget, msgType, payload);
+        } else {
+          await api.sendMessageWithMsgType(chatId, msgType, payload);
+        }
       }
       delivered += 1;
     } catch (error) {

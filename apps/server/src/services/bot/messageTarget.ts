@@ -46,6 +46,7 @@ export interface ResolvedMessageTarget {
 
 export interface MessageServiceIdentityOptions {
   applicationId?: string;
+  boundPlatformThreadId?: string;
   callerAgentId?: string | null;
   callerAgentVisibility?: 'private' | 'public' | null;
   currentAgentName?: string | null;

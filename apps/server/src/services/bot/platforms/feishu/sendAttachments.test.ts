@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { LarkApiError } from '@lobechat/chat-adapter-feishu';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as PublicUrlFetchModule from '../publicUrlFetch';
@@ -19,6 +20,7 @@ vi.mock('../publicUrlFetch', async () => ({
 }));
 
 const makeApi = () => ({
+  replyMessageWithMsgType: vi.fn().mockResolvedValue({ messageId: 'm-reply-1', raw: {} }),
   sendMessageWithMsgType: vi.fn().mockResolvedValue({ messageId: 'm-1', raw: {} }),
   uploadFile: vi.fn().mockResolvedValue({ file_key: 'file_xyz' }),
   uploadImage: vi.fn().mockResolvedValue({ image_key: 'img_abc' }),
@@ -131,5 +133,62 @@ describe('sendFeishuAttachments', () => {
     ]);
     expect(api.uploadImage).not.toHaveBeenCalled();
     expect(api.sendMessageWithMsgType).not.toHaveBeenCalled();
+  });
+
+  it('routes attachments via replyMessageWithMsgType with replyInThread and 230110 fallback when replyTarget is provided', async () => {
+    const api = makeApi();
+    api.replyMessageWithMsgType
+      .mockRejectedValueOnce(
+        new LarkApiError('230110 recalled', { code: 230_110, httpStatus: 400 }),
+      )
+      .mockResolvedValue({ messageId: 'm-reply-ok', raw: {} });
+
+    const result = await sendFeishuAttachments(
+      api as any,
+      'oc_chat',
+      [
+        {
+          data: Buffer.from('img-bytes').toString('base64'),
+          mimeType: 'image/png',
+          name: 'chart.png',
+          type: 'image',
+        },
+        {
+          data: Buffer.from('pdf-bytes').toString('base64'),
+          mimeType: 'application/pdf',
+          name: 'report.pdf',
+          type: 'file',
+        },
+      ],
+      {
+        fallbackMessageId: 'om_root',
+        messageId: 'om_trigger',
+        replyInThread: true,
+      },
+    );
+
+    expect(result).toEqual({ delivered: 2, failures: [] });
+    expect(api.sendMessageWithMsgType).not.toHaveBeenCalled();
+    expect(api.replyMessageWithMsgType).toHaveBeenNthCalledWith(
+      1,
+      'om_trigger',
+      'image',
+      JSON.stringify({ image_key: 'img_abc' }),
+      { replyInThread: true },
+    );
+    expect(api.replyMessageWithMsgType).toHaveBeenNthCalledWith(
+      2,
+      'om_root',
+      'image',
+      JSON.stringify({ image_key: 'img_abc' }),
+      { replyInThread: true },
+    );
+    expect(api.replyMessageWithMsgType).toHaveBeenNthCalledWith(
+      3,
+      'om_trigger',
+      'file',
+      JSON.stringify({ file_key: 'file_xyz' }),
+      { replyInThread: true },
+    );
   });
 });

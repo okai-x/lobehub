@@ -210,6 +210,11 @@ export interface PlatformMessenger {
    */
   addReaction?: (messageId: string, emoji: string) => Promise<void>;
   createMessage: (content: MessengerContent) => Promise<void>;
+  /**
+   * Delete a message previously sent by the bot (optional — used for best-effort
+   * placeholder cleanup when `editMessage` fails and `createMessage` fallback succeeds).
+   */
+  deleteMessage?: (messageId: string) => Promise<void>;
   editMessage: (messageId: string, content: MessengerContent) => Promise<void>;
   removeReaction: (messageId: string, emoji: string) => Promise<void>;
   /**
@@ -416,7 +421,10 @@ export interface PlatformClient {
   getBotNames?: (platformThreadId?: string) => Promise<string[]>;
 
   /** Get a messenger for a specific thread (outbound messaging). */
-  getMessenger: (platformThreadId: string) => PlatformMessenger;
+  getMessenger: (
+    platformThreadId: string,
+    options?: { triggerMessageId?: string },
+  ) => PlatformMessenger;
 
   /**
    * Where the reply to `message` can go, when it sits at the top level of a channel that has

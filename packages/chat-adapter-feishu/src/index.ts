@@ -32,6 +32,16 @@ export {
   projectLarkWebhookMessage,
 } from './messageProjection';
 export { supportedFeishuEmojiTypes, toFeishuEmojiType } from './reactionEmoji';
+export {
+  LARK_RECALLED_MESSAGE_ERROR_CODE,
+  type LarkThreadReplyTarget,
+  replyLarkMedia,
+  replyLarkText,
+  resolveLarkThreadReplyTarget,
+  resolveLiveThreadReplyMessageId,
+  selectLarkThreadReplyTarget,
+  withRecalledReplyFallback,
+} from './threadReply';
 export type {
   LarkAdapterConfig,
   LarkEventHeader,

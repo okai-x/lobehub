@@ -36,6 +36,17 @@ export interface LarkThreadId {
   chatType?: 'p2p' | 'group';
   /** Platform variant */
   platform: 'lark' | 'feishu';
+  /**
+   * Root message ID (`message.root_id || message.message_id`) for replies into
+   * a Lark topic thread (`omt_xxx`). Only populated when `threadId` is non-empty.
+   */
+  rootMessageId?: string;
+  /**
+   * Lark topic thread ID (`omt_xxx`). Only populated when `message.thread_id`
+   * is non-empty (Topic Groups or "Reply in Thread"); inline quote-replies in
+   * a flat group have empty `thread_id` and keep the 3-segment group ID.
+   */
+  threadId?: string;
 }
 
 /**

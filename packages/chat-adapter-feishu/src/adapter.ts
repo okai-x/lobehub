@@ -27,6 +27,7 @@ import {
   projectLarkWebhookMessage,
 } from './messageProjection';
 import { toFeishuEmojiType } from './reactionEmoji';
+import { replyLarkText, selectLarkThreadReplyTarget } from './threadReply';
 import type {
   LarkAdapterConfig,
   LarkMessageBody,
@@ -73,14 +74,13 @@ class BoundedTtlCache<V> {
 }
 
 /**
- * Encode a Lark/Feishu thread ID with optional inline chat type.
+ * Encode a Lark/Feishu thread ID with optional inline chat type and topic thread.
  *
- *   - `lark:p2p:oc_xxx`   single chat (DM with bot)
- *   - `lark:group:oc_xxx` group chat
- *   - `lark:oc_xxx`       legacy / unknown type — emitted only when callers
- *                         don't have `chatType` at hand (e.g. `parseMessage`
- *                         on history fetches). `decodeLarkThreadId` accepts
- *                         both formats so older persisted threadIds keep working.
+ *   - `lark:p2p:oc_xxx`                              single chat (DM with bot)
+ *   - `lark:group:oc_xxx`                            flat group chat (including inline quote-replies)
+ *   - `lark:group:oc_xxx:thread:omt_xxx:om_root`     Lark topic thread (Topic Group or Reply-in-Thread)
+ *   - `lark:group:oc_xxx:thread:omt_xxx`             5-segment thread ID when root message ID is absent
+ *   - `lark:oc_xxx`                                  legacy / unknown chat type
  *
  * Encoding the chat type into the threadId itself lets the sync `isDM` the
  * Chat SDK requires be a pure function of its argument, matching the pattern
@@ -88,6 +88,13 @@ class BoundedTtlCache<V> {
  * and Slack uses (channel ID prefix `D`).
  */
 export function encodeLarkThreadId(data: LarkThreadId): string {
+  const larkThreadId = data.threadId?.trim();
+  const rootMessageId = data.rootMessageId?.trim();
+  if (data.chatType !== 'p2p' && larkThreadId) {
+    return rootMessageId
+      ? `${data.platform}:group:${data.chatId}:thread:${larkThreadId}:${rootMessageId}`
+      : `${data.platform}:group:${data.chatId}:thread:${larkThreadId}`;
+  }
   if (data.chatType === 'p2p' || data.chatType === 'group') {
     return `${data.platform}:${data.chatType}:${data.chatId}`;
   }
@@ -95,14 +102,15 @@ export function encodeLarkThreadId(data: LarkThreadId): string {
 }
 
 /**
- * Decode a Lark/Feishu thread ID. Accepts BOTH the new 3-segment format
- * (`<platform>:<chatType>:<chatId>`) and the legacy 2-segment format
- * (`<platform>:<chatId>`) so threadIds persisted in Redis from before the
- * encoded-type rollout still resolve correctly.
+ * Decode a Lark/Feishu thread ID. Accepts:
+ * - 6-segment `<platform>:group:<chatId>:thread:<threadId>:<rootMessageId>`
+ * - 5-segment `<platform>:group:<chatId>:thread:<threadId>`
+ * - 3-segment `<platform>:<chatType>:<chatId>`
+ * - legacy 2-segment `<platform>:<chatId>`
  *
  * Exported as a standalone helper so the server-side bot platform clients
- * (which extract `chatId` for outbound API calls) share a single source of
- * truth with the adapter and don't have to duplicate the parsing rules.
+ * (which extract `chatId` / thread routing metadata for outbound API calls)
+ * share a single source of truth with the adapter.
  */
 export function decodeLarkThreadId(
   threadId: string,
@@ -116,16 +124,44 @@ export function decodeLarkThreadId(
   const rest = threadId.slice(colonIdx + 1);
   const platform = prefix === 'lark' || prefix === 'feishu' ? prefix : defaultPlatform;
 
-  // New format: `<platform>:<chatType>:<chatId>` — only when the second
-  // segment is a recognized chat type. Otherwise treat the whole tail as
-  // the chat ID (legacy 2-segment format) so old persisted IDs still decode.
+  // Structured formats start with a recognized chat type (`p2p` or `group`).
+  // Otherwise treat the whole tail as the chat ID (legacy 2-segment format)
+  // so old persisted IDs still decode.
   const nextColon = rest.indexOf(':');
   if (nextColon !== -1) {
     const maybeType = rest.slice(0, nextColon);
-    if (maybeType === 'p2p' || maybeType === 'group') {
+    const afterType = rest.slice(nextColon + 1);
+    if (maybeType === 'p2p') {
       return {
-        chatId: rest.slice(nextColon + 1),
-        chatType: maybeType,
+        chatId: afterType,
+        chatType: 'p2p',
+        platform,
+      };
+    }
+    if (maybeType === 'group') {
+      const threadMarker = ':thread:';
+      const threadIdx = afterType.indexOf(threadMarker);
+      if (threadIdx > 0) {
+        const chatId = afterType.slice(0, threadIdx);
+        const threadRest = afterType.slice(threadIdx + threadMarker.length);
+        const rootColon = threadRest.indexOf(':');
+        const larkThreadId = (
+          rootColon === -1 ? threadRest : threadRest.slice(0, rootColon)
+        ).trim();
+        const rootMessageId = rootColon === -1 ? '' : threadRest.slice(rootColon + 1).trim();
+        if (larkThreadId) {
+          return {
+            chatId,
+            chatType: 'group',
+            platform,
+            ...(rootMessageId ? { rootMessageId } : {}),
+            threadId: larkThreadId,
+          };
+        }
+      }
+      return {
+        chatId: afterType,
+        chatType: 'group',
         platform,
       };
     }
@@ -162,8 +198,13 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
   private static readonly CHAT_ROSTER_MAX_PAGES = 2;
   private static readonly CHAT_ROSTER_PAGE_SIZE = 100;
   private static readonly CONTACT_LOOKUP_CONCURRENCY = 4;
+  private static readonly LATEST_THREAD_MESSAGE_MAX_ENTRIES = 500;
+  private static readonly LATEST_THREAD_MESSAGE_TTL_MS = 30 * 60_000;
   private static readonly SENDER_NAME_MAX_ENTRIES = 1000;
   private static readonly SENDER_NAME_TTL_MS = 10 * 60_000;
+  private latestLiveThreadMessageCache = new BoundedTtlCache<string>(
+    LarkAdapter.LATEST_THREAD_MESSAGE_MAX_ENTRIES,
+  );
   private senderNameCache = new BoundedTtlCache<CachedSenderEntry>(
     LarkAdapter.SENDER_NAME_MAX_ENTRIES,
   );
@@ -314,14 +355,22 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
       return Response.json({ ok: true });
     }
 
-    // Build thread ID — encode chat type so the sync `isDM(threadId)` the
-    // Chat SDK calls during dispatch can derive the answer purely from the
-    // threadId, with no side cache. `chat_type` is set by Lark on every
-    // receive event: 'p2p' for single-chat with the bot, 'group' for groups.
+    // Build thread ID — encode chat type and (when `message.thread_id` is non-empty)
+    // the Lark topic thread (`omt_xxx`) + canonical root message ID.
+    // Opening posts in Topic Groups carry `thread_id = "omt_xxx"` with empty
+    // `root_id = ""`, so `root_id || message_id` keeps Turn 1 and Turn 2+ identical.
+    const larkThreadId = message.thread_id?.trim() || undefined;
+    const rootMessageId = larkThreadId
+      ? message.root_id?.trim() || message.message_id?.trim() || undefined
+      : undefined;
+    this.recordLiveThreadMessage(larkThreadId, message.message_id, projected.deleted);
+
     const threadId = this.encodeThreadId({
       chatId: message.chat_id,
       chatType: projected.chatType,
       platform: this.platform,
+      rootMessageId,
+      threadId: larkThreadId,
     });
 
     // Create message lazily via factory
@@ -341,9 +390,19 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     threadId: string,
     message: AdapterPostableMessage,
   ): Promise<RawMessage<LarkRawMessage>> {
-    const { chatId } = this.decodeThreadId(threadId);
+    const decoded = this.decodeThreadId(threadId);
     const text = this.formatConverter.renderPostable(message);
-    const { messageId, raw } = await this.api.sendMessage(chatId, text);
+    const cachedLiveMessageId = decoded.threadId
+      ? this.latestLiveThreadMessageCache.get(decoded.threadId)
+      : undefined;
+    const replyTarget = selectLarkThreadReplyTarget({
+      rootMessageId: decoded.rootMessageId,
+      threadId: decoded.threadId,
+      triggerMessageId: cachedLiveMessageId,
+    });
+    const { messageId, raw } = replyTarget
+      ? await replyLarkText(this.api, replyTarget, text)
+      : await this.api.sendMessage(decoded.chatId, text);
 
     return {
       id: messageId,
@@ -375,7 +434,7 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     threadId: string,
     options?: FetchOptions,
   ): Promise<FetchResult<LarkRawMessage>> {
-    const { chatId, chatType } = this.decodeThreadId(threadId);
+    const { chatId, chatType, threadId: larkThreadId } = this.decodeThreadId(threadId);
 
     // `backward` (the default) means "the most recent messages", but Feishu's
     // own default sort is ascending — left alone, the first page would be the
@@ -383,7 +442,8 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     // page so `FetchResult.messages` stays oldest-first as the contract says;
     // `forward` maps straight onto Feishu's ascending order.
     const forward = options?.direction === 'forward';
-    const result = await this.api.listMessages(chatId, {
+    const result = await this.api.listMessages(larkThreadId ?? chatId, {
+      ...(larkThreadId ? { containerIdType: 'thread' as const } : {}),
       pageSize: options?.limit || 50,
       pageToken: options?.cursor,
       sortType: forward ? 'ByCreateTimeAsc' : 'ByCreateTimeDesc',
@@ -454,12 +514,19 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
 
     const formatted = parseMarkdown(projected.text);
 
+    const larkThreadId = projected.threadId?.trim() || undefined;
+    const rootMessageId = larkThreadId
+      ? projected.rootId?.trim() || projected.messageId?.trim() || undefined
+      : undefined;
+
     const resolvedThreadId =
       threadId ??
       this.encodeThreadId({
         chatId: projected.chatId,
         chatType: projected.chatType,
         platform: this.platform,
+        rootMessageId,
+        threadId: larkThreadId,
       });
 
     const wireRaw = raw as LarkWireMessage;
@@ -689,12 +756,25 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     return undefined;
   }
 
+  private recordLiveThreadMessage(
+    larkThreadId?: string,
+    messageId?: string,
+    deleted?: boolean,
+  ): void {
+    if (deleted) return;
+    const thread = larkThreadId?.trim();
+    const msg = messageId?.trim();
+    if (!thread || !msg) return;
+    this.latestLiveThreadMessageCache.set(thread, msg, LarkAdapter.LATEST_THREAD_MESSAGE_TTL_MS);
+  }
+
   private async parseRawEvent(
     message: LarkMessageBody,
     sender: { sender_id?: { open_id?: string }; sender_type: string },
     threadId: string,
     projected: ProjectedLarkMessage,
   ): Promise<Message<LarkRawMessage>> {
+    this.recordLiveThreadMessage(message.thread_id, message.message_id, projected.deleted);
     const formatted = parseMarkdown(projected.text);
 
     const openId = sender.sender_id?.open_id ?? '';

@@ -37,10 +37,19 @@ import type {
   UnpinMessageParams,
   UnpinMessageState,
 } from '@lobechat/builtin-tool-message/executionRuntime';
-import type { LarkApiClient, LarkDocLink } from '@lobechat/chat-adapter-feishu';
+import type {
+  LarkApiClient,
+  LarkDocLink,
+  LarkThreadId,
+  LarkThreadReplyTarget,
+} from '@lobechat/chat-adapter-feishu';
 import {
+  decodeLarkThreadId,
   parseLarkDocUrl,
   projectLarkRestMessage,
+  replyLarkText,
+  resolveLarkThreadReplyTarget,
+  selectLarkThreadReplyTarget,
   supportedFeishuEmojiTypes,
   toFeishuEmojiType,
 } from '@lobechat/chat-adapter-feishu';
@@ -59,6 +68,7 @@ import { sendFeishuAttachments } from './sendAttachments';
 
 export interface FeishuMessageServiceIdentityOptions {
   applicationId?: string;
+  boundPlatformThreadId?: string;
   callerAgentId?: string | null;
   callerAgentVisibility?: 'private' | 'public' | null;
   currentAgentName?: string | null;
@@ -66,6 +76,128 @@ export interface FeishuMessageServiceIdentityOptions {
   userId?: string;
   workspaceId?: string | null;
 }
+
+interface LarkConversationTarget {
+  chatId?: string;
+  rootMessageId?: string;
+  threadId?: string;
+}
+
+interface LarkMessageLocation {
+  chatId?: string;
+  deleted?: boolean;
+  threadId?: string;
+}
+
+const FEISHU_PAGE_OFFSET_PREFIX = 'feishu_page_offset:';
+const MAX_THREAD_TIME_FILTER_PAGES = 5;
+
+interface DecodedThreadPageCursor {
+  pageToken?: string;
+  skip: number;
+}
+
+const encodeThreadPageCursor = (skip: number, pageToken?: string): string =>
+  `${FEISHU_PAGE_OFFSET_PREFIX}${skip}:${pageToken ?? ''}`;
+
+const decodeThreadPageCursor = (cursor?: string): DecodedThreadPageCursor => {
+  if (!cursor) return { skip: 0 };
+  if (!cursor.startsWith(FEISHU_PAGE_OFFSET_PREFIX)) {
+    return { pageToken: cursor, skip: 0 };
+  }
+  const rest = cursor.slice(FEISHU_PAGE_OFFSET_PREFIX.length);
+  const sep = rest.indexOf(':');
+  if (sep === -1) return { pageToken: cursor, skip: 0 };
+  const skip = Number.parseInt(rest.slice(0, sep), 10);
+  if (!Number.isInteger(skip) || skip < 0) return { pageToken: cursor, skip: 0 };
+  const token = rest.slice(sep + 1);
+  return { pageToken: token || undefined, skip };
+};
+
+const parseTimeBoundMs = (
+  value: string | undefined,
+  fieldName: 'startTime' | 'endTime',
+): number | undefined => {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (Number.isFinite(num)) {
+      return num < 1e12 ? Math.round(num * 1000) : Math.round(num);
+    }
+  } else {
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  throw new Error(
+    `Invalid ${fieldName} "${value}": expected a Unix timestamp (seconds or milliseconds) or ISO-8601 date string.`,
+  );
+};
+
+const unwrapLarkMessageLocation = (data: any): LarkMessageLocation | undefined => {
+  const item =
+    data?.items?.[0] ??
+    (data &&
+    typeof data === 'object' &&
+    ('chat_id' in data || 'thread_id' in data || 'message_id' in data)
+      ? data
+      : undefined);
+  if (!item || typeof item !== 'object') return undefined;
+  return {
+    chatId:
+      typeof item.chat_id === 'string' && item.chat_id.trim() ? item.chat_id.trim() : undefined,
+    deleted: Boolean(item.deleted),
+    threadId:
+      typeof item.thread_id === 'string' && item.thread_id.trim()
+        ? item.thread_id.trim()
+        : undefined,
+  };
+};
+
+const isEncodedLarkThreadId = (value: string): boolean =>
+  value.startsWith('feishu:') || value.startsWith('lark:');
+
+const parseConversationTarget = (
+  channelId: string,
+  platform: 'feishu' | 'lark',
+  bound?: LarkThreadId,
+  boundPlatformThreadId?: string,
+): LarkConversationTarget => {
+  const trimmed = channelId.trim();
+
+  if (isEncodedLarkThreadId(trimmed)) {
+    const decoded = decodeLarkThreadId(trimmed, platform);
+    return {
+      chatId: decoded.chatId,
+      rootMessageId: decoded.rootMessageId,
+      threadId: decoded.threadId,
+    };
+  }
+
+  if (
+    bound?.threadId &&
+    (trimmed === bound.chatId ||
+      trimmed === bound.threadId ||
+      trimmed === boundPlatformThreadId?.trim())
+  ) {
+    return {
+      chatId: bound.chatId,
+      rootMessageId: bound.rootMessageId,
+      threadId: bound.threadId,
+    };
+  }
+
+  if (trimmed.startsWith('omt_')) {
+    return {
+      chatId: bound?.threadId === trimmed ? bound.chatId : undefined,
+      rootMessageId: bound?.threadId === trimmed ? bound.rootMessageId : undefined,
+      threadId: trimmed,
+    };
+  }
+
+  return { chatId: trimmed };
+};
 
 /**
  * Feishu/Lark error codes that make a history read fail for a *configuration*
@@ -199,20 +331,137 @@ export class FeishuMessageService implements MessageRuntimeService {
     this.identityOptions = identityOptions;
   }
 
+  private decodeBoundThread(): LarkThreadId | undefined {
+    const raw = this.identityOptions.boundPlatformThreadId?.trim();
+    return raw ? decodeLarkThreadId(raw, this.platformName) : undefined;
+  }
+
+  private parseTarget(channelId: string): LarkConversationTarget {
+    return parseConversationTarget(
+      channelId,
+      this.platformName,
+      this.decodeBoundThread(),
+      this.identityOptions.boundPlatformThreadId,
+    );
+  }
+
+  private isTrustedBoundRoot(
+    bound: LarkThreadId | undefined,
+    messageId: string,
+    expectedChatId?: string,
+    expectedThreadId?: string,
+  ): boolean {
+    return (
+      Boolean(bound?.rootMessageId) &&
+      messageId === bound!.rootMessageId &&
+      (!expectedChatId || expectedChatId === bound!.chatId) &&
+      (!expectedThreadId || expectedThreadId === bound!.threadId)
+    );
+  }
+
+  /**
+   * Require positive destination proof from Lark (`GET /im/v1/messages/:id`)
+   * before writing to an explicit or tool-supplied target message ID.
+   * Throws on lookup errors, empty responses, missing `chat_id`, or mismatched
+   * chat/thread so an unverified message can never redirect writes into another
+   * conversation.
+   */
+  private async verifyMessageDestination(
+    messageId: string,
+    expected: { chatId?: string; label: string; threadId?: string },
+  ): Promise<LarkMessageLocation> {
+    let loc: LarkMessageLocation | undefined;
+    try {
+      const raw = await this.api.getMessage(messageId);
+      loc = unwrapLarkMessageLocation(raw);
+    } catch (error) {
+      throw new Error(`Cannot verify destination for Lark message ${messageId}`, { cause: error });
+    }
+    if (!loc?.chatId) {
+      throw new Error(`Cannot verify destination for Lark message ${messageId}`);
+    }
+    if (expected.chatId && loc.chatId !== expected.chatId) {
+      throw new Error(`${expected.label} ${messageId} belongs to a different chat`);
+    }
+    if (expected.threadId && (loc.threadId ?? '') !== expected.threadId) {
+      throw new Error(
+        `${expected.label} ${messageId} does not belong to thread ${expected.threadId}`,
+      );
+    }
+    return loc;
+  }
+
   // ==================== Core Message Operations ====================
 
   sendMessage = async (params: SendMessageParams): Promise<SendMessageState> => {
+    const bound = this.decodeBoundThread();
+    const target = this.parseTarget(params.channelId);
+    const explicitReplyTo = params.replyTo?.trim() || undefined;
+    let replyTarget: LarkThreadReplyTarget | undefined;
+
+    if (explicitReplyTo) {
+      if (!this.isTrustedBoundRoot(bound, explicitReplyTo, target.chatId, target.threadId)) {
+        await this.verifyMessageDestination(explicitReplyTo, {
+          chatId: target.chatId,
+          label: 'Explicit replyTo message',
+          threadId: target.threadId,
+        });
+      }
+      const trustedFallbackRoot =
+        target.threadId &&
+        target.rootMessageId &&
+        target.rootMessageId !== explicitReplyTo &&
+        this.isTrustedBoundRoot(bound, target.rootMessageId, target.chatId, target.threadId)
+          ? target.rootMessageId
+          : undefined;
+      replyTarget = {
+        fallbackMessageId: trustedFallbackRoot,
+        messageId: explicitReplyTo,
+        replyInThread: Boolean(target.threadId),
+        ...(target.threadId ? { threadId: target.threadId } : {}),
+      };
+    } else {
+      if (
+        target.threadId &&
+        target.rootMessageId &&
+        !this.isTrustedBoundRoot(bound, target.rootMessageId, target.chatId, target.threadId)
+      ) {
+        await this.verifyMessageDestination(target.rootMessageId, {
+          chatId: target.chatId,
+          label: 'Thread root message',
+          threadId: target.threadId,
+        });
+      }
+      replyTarget = selectLarkThreadReplyTarget({
+        rootMessageId: target.rootMessageId,
+        threadId: target.threadId,
+      });
+    }
+
+    const resolvedReplyTarget = replyTarget
+      ? await resolveLarkThreadReplyTarget(this.api, replyTarget)
+      : undefined;
+
+    const chatId = target.chatId ?? params.channelId;
+
     // Lark/Feishu has no composite "text + media" message, so the text leg
     // ships first (so the user reads context before media) and each
     // attachment becomes its own follow-up message.
     let messageId: string | undefined;
     if (params.content?.trim()) {
-      const result = await this.api.sendMessage(params.channelId, params.content);
+      const result = resolvedReplyTarget
+        ? await replyLarkText(this.api, resolvedReplyTarget, params.content)
+        : await this.api.sendMessage(chatId, params.content);
       messageId = result.messageId;
     }
     let attachments: AttachmentSendResult | undefined;
     if (params.attachments?.length) {
-      attachments = await sendFeishuAttachments(this.api, params.channelId, params.attachments);
+      attachments = await sendFeishuAttachments(
+        this.api,
+        chatId,
+        params.attachments,
+        resolvedReplyTarget,
+      );
       warnAttachmentFailures(`bot-platform:${this.platformName}:sendMessage`, attachments.failures);
     }
     return {
@@ -224,30 +473,125 @@ export class FeishuMessageService implements MessageRuntimeService {
   };
 
   readMessages = async (params: ReadMessagesParams): Promise<ReadMessagesState> => {
+    const target = this.parseTarget(params.channelId);
+    const limit = Math.min(params.limit ?? DEFAULT_BOT_HISTORY_LIMIT, MAX_FEISHU_HISTORY_LIMIT);
+    const startTimeMs = target.threadId
+      ? parseTimeBoundMs(params.startTime, 'startTime')
+      : undefined;
+    const endTimeMs = target.threadId ? parseTimeBoundMs(params.endTime, 'endTime') : undefined;
+
     // Feishu defaults to `ByCreateTimeAsc`, so an unsorted first page is the
     // OLDEST messages in the chat — in any group past the 50-message cap the
     // model would get the chat's beginnings instead of what was just said.
     // Ask for newest-first, then flip the page so the tool's documented
     // chronological order holds within the window. The same `sortType` goes on
     // every cursor follow-up because Feishu requires it to stay constant.
-    const result = await this.api
-      .listMessages(params.channelId, {
-        endTime: params.endTime,
-        pageSize: Math.min(params.limit ?? DEFAULT_BOT_HISTORY_LIMIT, MAX_FEISHU_HISTORY_LIMIT),
-        pageToken: params.cursor,
-        sortType: 'ByCreateTimeDesc',
-        startTime: params.startTime,
-      })
-      .catch((error) => {
-        throw explainHistoryReadError(error);
-      });
-    const items = [...result.items].reverse();
+    //
+    // Lark REST rejects `start_time` / `end_time` on `container_id_type=thread`,
+    // so for threads we omit them on the wire and paginate + filter client-side.
+    let rawItems: any[];
+    let hasMore: boolean;
+    let nextCursor: string | undefined;
+
+    if (target.threadId && (startTimeMs !== undefined || endTimeMs !== undefined)) {
+      const rawCursor =
+        params.cursor ??
+        (params.before?.startsWith(FEISHU_PAGE_OFFSET_PREFIX) ? params.before : undefined);
+      const initialCursor = decodeThreadPageCursor(rawCursor);
+      const matched: any[] = [];
+      let pageToken = initialCursor.pageToken;
+      let pageSkip = initialCursor.skip;
+      hasMore = false;
+      nextCursor = undefined;
+
+      for (let page = 0; page < MAX_THREAD_TIME_FILTER_PAGES; page++) {
+        const requestPageToken = pageToken;
+        const currentSkip = pageSkip;
+        pageSkip = 0;
+
+        const res = await this.api
+          .listMessages(target.threadId, {
+            containerIdType: 'thread',
+            pageSize: Math.min(Math.max(limit, 50), MAX_FEISHU_HISTORY_LIMIT),
+            pageToken: requestPageToken,
+            sortType: 'ByCreateTimeDesc',
+          })
+          .catch((error) => {
+            throw explainHistoryReadError(error);
+          });
+
+        let passedStartBound = false;
+        let stoppedAtIndex = -1;
+        for (let i = currentSkip; i < res.items.length; i++) {
+          const item = res.items[i];
+          const createMs = Number(item?.create_time);
+          if (!Number.isFinite(createMs) || createMs <= 0) continue;
+          if (endTimeMs !== undefined && createMs > endTimeMs) continue;
+          if (startTimeMs !== undefined && createMs < startTimeMs) {
+            passedStartBound = true;
+            break;
+          }
+          matched.push(item);
+          if (matched.length >= limit) {
+            stoppedAtIndex = i;
+            break;
+          }
+        }
+
+        let hasRemainingOnPage = false;
+        if (stoppedAtIndex >= 0 && stoppedAtIndex < res.items.length - 1) {
+          for (let j = stoppedAtIndex + 1; j < res.items.length; j++) {
+            const nextCreateMs = Number(res.items[j]?.create_time);
+            if (!Number.isFinite(nextCreateMs) || nextCreateMs <= 0) continue;
+            if (startTimeMs !== undefined && nextCreateMs < startTimeMs) {
+              passedStartBound = true;
+              break;
+            }
+            hasRemainingOnPage = true;
+            break;
+          }
+        }
+
+        if (hasRemainingOnPage) {
+          hasMore = true;
+          nextCursor = encodeThreadPageCursor(stoppedAtIndex + 1, requestPageToken);
+        } else {
+          hasMore = Boolean(res.hasMore && !passedStartBound);
+          nextCursor = hasMore ? res.pageToken : undefined;
+        }
+
+        if (passedStartBound || matched.length >= limit || !res.hasMore || !res.pageToken) {
+          break;
+        }
+        pageToken = res.pageToken;
+      }
+
+      rawItems = matched;
+    } else {
+      const result = await this.api
+        .listMessages(target.threadId ?? target.chatId ?? params.channelId, {
+          ...(target.threadId
+            ? { containerIdType: 'thread' as const }
+            : { endTime: params.endTime, startTime: params.startTime }),
+          pageSize: limit,
+          pageToken: params.cursor,
+          sortType: 'ByCreateTimeDesc',
+        })
+        .catch((error) => {
+          throw explainHistoryReadError(error);
+        });
+      rawItems = result.items;
+      hasMore = result.hasMore;
+      nextCursor = result.pageToken;
+    }
+
+    const items = [...rawItems].reverse();
     const authors = await resolveFeishuMessageAuthors(items, {
       api: this.api,
       applicationId: this.identityOptions.applicationId ?? '',
       callerAgentId: this.identityOptions.callerAgentId,
       callerAgentVisibility: this.identityOptions.callerAgentVisibility,
-      chatId: params.channelId,
+      chatId: target.chatId,
       currentAgentName: this.identityOptions.currentAgentName,
       db: this.identityOptions.db,
       platform: this.platformName,
@@ -255,7 +599,9 @@ export class FeishuMessageService implements MessageRuntimeService {
       workspaceId: this.identityOptions.workspaceId,
     });
     const messages: MessageItem[] = items.map((msg, index) => {
-      const projected = projectLarkRestMessage(msg, { defaultChatId: params.channelId });
+      const projected = projectLarkRestMessage(msg, {
+        defaultChatId: target.chatId ?? params.channelId,
+      });
       return {
         author: authors[index],
         content: projected.text,
@@ -269,9 +615,9 @@ export class FeishuMessageService implements MessageRuntimeService {
     });
     return {
       channelId: params.channelId,
-      hasMore: result.hasMore,
+      hasMore,
       messages,
-      nextCursor: result.pageToken,
+      nextCursor,
       platform: this.platformName,
       totalFetched: messages.length,
     };
@@ -379,10 +725,17 @@ export class FeishuMessageService implements MessageRuntimeService {
   // ==================== Channel Management ====================
 
   getChannelInfo = async (params: GetChannelInfoParams): Promise<GetChannelInfoState> => {
-    const chat = await this.api.getChatInfo(params.channelId);
+    const target = this.parseTarget(params.channelId);
+    const chatId = target.chatId;
+    if (!chatId) {
+      throw new Error(
+        `Cannot fetch channel info for Lark thread "${params.channelId}" without a chat ID (oc_...).`,
+      );
+    }
+    const chat = await this.api.getChatInfo(chatId);
     return {
       description: chat.description ?? undefined,
-      id: params.channelId,
+      id: chatId,
       memberCount: chat.user_count ?? undefined,
       name: chat.name ?? undefined,
       type: chat.chat_mode ?? 'group',
@@ -417,8 +770,87 @@ export class FeishuMessageService implements MessageRuntimeService {
   };
 
   replyToThread = async (params: ReplyToThreadParams): Promise<ReplyToThreadState> => {
-    const result = await this.api.replyMessage(params.threadId, params.content);
-    return { messageId: result.messageId, threadId: params.threadId };
+    if (!params.content?.trim() && (!params.attachments || params.attachments.length === 0)) {
+      throw new Error('Cannot reply to Lark thread: content or attachments is required.');
+    }
+
+    const trimmed = params.threadId.trim();
+    const bound = this.decodeBoundThread();
+
+    let replyTarget: LarkThreadReplyTarget;
+    let fallbackChatId = bound?.chatId ?? trimmed;
+
+    if (isEncodedLarkThreadId(trimmed)) {
+      const decoded = decodeLarkThreadId(trimmed, this.platformName);
+      const selected = selectLarkThreadReplyTarget({
+        rootMessageId: decoded.rootMessageId,
+        threadId: decoded.threadId,
+      });
+      if (!selected) {
+        throw new Error(`Cannot reply to Lark thread "${params.threadId}": not a topic thread ID.`);
+      }
+      if (
+        decoded.rootMessageId &&
+        !this.isTrustedBoundRoot(bound, decoded.rootMessageId, decoded.chatId, decoded.threadId)
+      ) {
+        await this.verifyMessageDestination(decoded.rootMessageId, {
+          chatId: decoded.chatId,
+          label: 'Thread root message',
+          threadId: decoded.threadId,
+        });
+      }
+      replyTarget = selected;
+      fallbackChatId = decoded.chatId;
+    } else if (trimmed.startsWith('omt_')) {
+      replyTarget = selectLarkThreadReplyTarget({
+        rootMessageId: bound?.threadId === trimmed ? bound.rootMessageId : undefined,
+        threadId: trimmed,
+      })!;
+    } else if (bound) {
+      if (!this.isTrustedBoundRoot(bound, trimmed, bound.chatId, bound.threadId)) {
+        await this.verifyMessageDestination(trimmed, {
+          chatId: bound.chatId,
+          label: 'Explicit thread target message',
+          threadId: bound.threadId,
+        });
+      }
+      replyTarget = {
+        fallbackMessageId:
+          bound.threadId && bound.rootMessageId && bound.rootMessageId !== trimmed
+            ? bound.rootMessageId
+            : undefined,
+        messageId: trimmed,
+        replyInThread: Boolean(bound.threadId),
+        ...(bound.threadId ? { threadId: bound.threadId } : {}),
+      };
+    } else {
+      replyTarget = { messageId: trimmed, replyInThread: false };
+    }
+
+    const resolvedTarget = await resolveLarkThreadReplyTarget(this.api, replyTarget);
+    let messageId: string | undefined;
+    if (params.content?.trim()) {
+      const result = await replyLarkText(this.api, resolvedTarget, params.content);
+      messageId = result.messageId;
+    }
+    let attachments: AttachmentSendResult | undefined;
+    if (params.attachments?.length) {
+      attachments = await sendFeishuAttachments(
+        this.api,
+        fallbackChatId,
+        params.attachments,
+        resolvedTarget,
+      );
+      warnAttachmentFailures(
+        `bot-platform:${this.platformName}:replyToThread`,
+        attachments.failures,
+      );
+    }
+    return {
+      messageId,
+      threadId: params.threadId,
+      ...attachmentDeliveryState(attachments),
+    };
   };
 
   // ==================== Platform-Specific: Polls ====================

@@ -26,6 +26,7 @@ import { SystemAgentService } from '@/server/services/systemAgent';
 
 import { AgentBridgeService } from './AgentBridgeService';
 import { runDeferredReplay, scheduleDeferredReplay } from './deferredReplay';
+import { getOriginMessageId } from './mergeMessages';
 import { recordNoReplyLabel } from './noReplyLabel';
 import type {
   BotMessageAttachment,
@@ -191,6 +192,7 @@ export class BotCallbackService {
         platform,
         platformThreadId,
         userId,
+        userMessageId: body.userMessageId,
         workspaceId: body.workspaceId,
       });
 
@@ -423,6 +425,7 @@ export class BotCallbackService {
     platform: string;
     platformThreadId: string;
     userId?: string;
+    userMessageId?: string;
     workspaceId?: string;
   }): Promise<{
     charLimit?: number;
@@ -432,7 +435,14 @@ export class BotCallbackService {
     settings: Record<string, unknown>;
     workspaceId?: string | null;
   }> {
-    const { applicationId, messengerInstallationKey, platform, platformThreadId, userId } = params;
+    const {
+      applicationId,
+      messengerInstallationKey,
+      platform,
+      platformThreadId,
+      userId,
+      userMessageId,
+    } = params;
 
     // Deterministic discriminator: any run originated from the shared
     // Messenger bot is tagged by `MessengerRouter` with the install key. We
@@ -445,6 +455,7 @@ export class BotCallbackService {
         platformThreadId,
         userId,
         params.workspaceId,
+        userMessageId,
       );
     }
 
@@ -482,7 +493,13 @@ export class BotCallbackService {
       redisClient: getAgentRuntimeRedisClient() as any,
       userId: row.userId ?? userId,
     });
-    const messenger = client.getMessenger(platformThreadId);
+    const originTriggerMessageId = userMessageId
+      ? getOriginMessageId({ id: userMessageId }).trim() || undefined
+      : undefined;
+    const messenger = client.getMessenger(
+      platformThreadId,
+      originTriggerMessageId ? { triggerMessageId: originTriggerMessageId } : undefined,
+    );
 
     return {
       charLimit,
@@ -513,6 +530,7 @@ export class BotCallbackService {
     platformThreadId: string,
     userId?: string,
     workspaceId?: string,
+    userMessageId?: string,
   ): Promise<{
     charLimit?: number;
     connectionId: string;
@@ -543,7 +561,13 @@ export class BotCallbackService {
       );
     }
 
-    const messenger = client.getMessenger(platformThreadId);
+    const originTriggerMessageId = userMessageId
+      ? getOriginMessageId({ id: userMessageId }).trim() || undefined
+      : undefined;
+    const messenger = client.getMessenger(
+      platformThreadId,
+      originTriggerMessageId ? { triggerMessageId: originTriggerMessageId } : undefined,
+    );
 
     // Pull the SystemBot's connectionMode from the messenger definition (NOT
     // `bot/platforms`) — SystemBot's transport is fixed per platform and may
@@ -801,6 +825,7 @@ export class BotCallbackService {
   ): Promise<boolean> {
     const payload = attachments && attachments.length > 0 ? { attachments, content: text } : text;
 
+    let editAttemptedAndFailed = false;
     if (canEdit && progressMessageId) {
       try {
         await messenger.editMessage(progressMessageId, payload);
@@ -814,12 +839,21 @@ export class BotCallbackService {
         );
         return true;
       } catch (error) {
+        editAttemptedAndFailed = true;
         log('handleCompletion: editMessage failed, falling back to createMessage: %O', error);
       }
     }
     try {
       await messenger.createMessage(payload);
       console.info('[BotCallbackService] completion reply delivered via createMessage');
+      if (editAttemptedAndFailed && progressMessageId) {
+        await messenger.deleteMessage?.(progressMessageId).catch((err) => {
+          console.error(
+            `[BotCallbackService] failed to remove obsolete placeholder message ${progressMessageId} after createMessage fallback:`,
+            err,
+          );
+        });
+      }
       return true;
     } catch (error) {
       // Last resort failed — the reply is lost. console (not debug) so the

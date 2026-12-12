@@ -31,7 +31,7 @@ export function larkErrorCode(error: unknown): number | undefined {
   if (jsonCode) return Number(jsonCode[1]);
   const apiFailed = /failed:\s*(?:\d{3}\s+)?(\d{4,})\b/.exec(message);
   if (apiFailed) return Number(apiFailed[1]);
-  const standalone = /\b(99991672|230027|232033|41050)\b/.exec(message);
+  const standalone = /\b(99991672|230027|230110|232033|41050)\b/.exec(message);
   if (standalone) return Number(standalone[1]);
   return undefined;
 }
@@ -133,29 +133,39 @@ export class LarkApiClient {
   }
 
   /**
-   * List messages in a chat.
+   * List messages in a chat or topic thread (`container_id_type=chat|thread`).
    *
    * `sortType` defaults to `ByCreateTimeAsc` on Feishu's side, i.e. the FIRST
-   * page is the OLDEST messages in the chat. A caller that wants "what was
+   * page is the OLDEST messages in the container. A caller that wants "what was
    * just discussed" must ask for `ByCreateTimeDesc` — and keep passing the
    * same value on every `pageToken` follow-up, which Feishu requires.
+   *
+   * Lark OpenAPI rejects `start_time` / `end_time` when `containerIdType === 'thread'`,
+   * so time bounds are omitted automatically for thread containers.
    */
   async listMessages(
-    chatId: string,
+    containerId: string,
     options?: {
+      containerIdType?: 'chat' | 'thread';
+      endTime?: string;
       pageSize?: number;
       pageToken?: string;
       sortType?: 'ByCreateTimeAsc' | 'ByCreateTimeDesc';
       startTime?: string;
-      endTime?: string;
     },
   ): Promise<{ items: any[]; hasMore: boolean; pageToken?: string }> {
-    const params = new URLSearchParams({ container_id_type: 'chat', container_id: chatId });
+    const containerIdType = options?.containerIdType ?? 'chat';
+    const params = new URLSearchParams({
+      container_id_type: containerIdType,
+      container_id: containerId,
+    });
     if (options?.pageSize) params.set('page_size', String(options.pageSize));
     if (options?.pageToken) params.set('page_token', options.pageToken);
     if (options?.sortType) params.set('sort_type', options.sortType);
-    if (options?.startTime) params.set('start_time', options.startTime);
-    if (options?.endTime) params.set('end_time', options.endTime);
+    if (containerIdType !== 'thread') {
+      if (options?.startTime) params.set('start_time', options.startTime);
+      if (options?.endTime) params.set('end_time', options.endTime);
+    }
 
     const data = await this.call('GET', `/im/v1/messages?${params.toString()}`, {});
     return {
@@ -165,10 +175,15 @@ export class LarkApiClient {
     };
   }
 
-  async replyMessage(messageId: string, text: string): Promise<{ messageId: string; raw: any }> {
-    const data = await this.call('POST', `/im/v1/messages/${messageId}/reply`, {
+  async replyMessage(
+    messageId: string,
+    text: string,
+    options?: { replyInThread?: boolean },
+  ): Promise<{ messageId: string; raw: any }> {
+    const data = await this.call('POST', `/im/v1/messages/${encodeURIComponent(messageId)}/reply`, {
       content: JSON.stringify({ text: this.truncateText(text) }),
       msg_type: 'text',
+      ...(options?.replyInThread ? { reply_in_thread: true } : {}),
     });
     return { messageId: data.data.message_id, raw: data.data };
   }
@@ -352,6 +367,26 @@ export class LarkApiClient {
       content,
       msg_type: msgType,
       receive_id: chatId,
+    });
+    return { messageId: data.data.message_id, raw: data.data };
+  }
+
+  /**
+   * Reply with a non-text Lark/Feishu message (`image` / `file` / `audio` / `media`),
+   * optionally inside a topic thread (`reply_in_thread: true`).
+   *
+   * See: https://open.feishu.cn/document/server-docs/im-v1/message/reply
+   */
+  async replyMessageWithMsgType(
+    messageId: string,
+    msgType: 'image' | 'file' | 'audio' | 'media',
+    content: string,
+    options?: { replyInThread?: boolean },
+  ): Promise<{ messageId: string; raw: any }> {
+    const data = await this.call('POST', `/im/v1/messages/${encodeURIComponent(messageId)}/reply`, {
+      content,
+      msg_type: msgType,
+      ...(options?.replyInThread ? { reply_in_thread: true } : {}),
     });
     return { messageId: data.data.message_id, raw: data.data };
   }

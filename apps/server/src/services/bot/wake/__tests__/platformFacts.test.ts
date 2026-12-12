@@ -124,6 +124,23 @@ describe('resolveChannelKeys', () => {
     expect(resolveChannelKeys('lark', 'app', 'lark:oc_1').ids).toEqual(['lark:oc_1', 'oc_1']);
   });
 
+  it('splits Feishu / Lark topic threads into group channelKey + threadKey with clean ids', () => {
+    const flat = resolveChannelKeys('lark', 'app', 'lark:group:oc_1');
+    const thread = resolveChannelKeys('lark', 'app', 'lark:group:oc_1:thread:omt_1:om_root');
+
+    expect(thread).toEqual({
+      channelKey: flat.channelKey,
+      ids: ['lark:group:oc_1', 'oc_1', 'omt_1'],
+      threadKey: 'lark:app:lark:group:oc_1:thread:omt_1',
+    });
+    expect(thread.ids).not.toContain('thread');
+    expect(thread.ids).not.toContain('om_root');
+    expect(wakeStateKeys(thread)).toEqual([
+      'lark:app:lark:group:oc_1',
+      'lark:app:lark:group:oc_1:thread:omt_1',
+    ]);
+  });
+
   it('keeps two bots in one channel apart', () => {
     expect(resolveChannelKeys('discord', 'a', 'discord:g:c').channelKey).not.toBe(
       resolveChannelKeys('discord', 'b', 'discord:g:c').channelKey,
@@ -138,6 +155,8 @@ describe('hasConversationLog', () => {
     ['discord', 'discord:@me:dm1', false],
     ['feishu', 'feishu:group:oc_1', true],
     ['lark', 'lark:group:oc_1', true],
+    ['feishu', 'feishu:group:oc_1:thread:omt_1:om_root', true],
+    ['lark', 'lark:group:oc_1:thread:omt_1:om_root', true],
     ['feishu', 'feishu:p2p:oc_1', false],
     // A legacy id cannot tell a group from a direct message.
     ['feishu', 'feishu:oc_1', false],
@@ -146,10 +165,17 @@ describe('hasConversationLog', () => {
     expect(hasConversationLog(platform, threadId)).toBe(expected);
   });
 
-  it('files a Feishu group message under the group', () => {
+  it('files a Feishu group message under the group and topic threads under group + thread', () => {
     expect(resolveConversationLogKeys('feishu', 'feishu:group:oc_1')).toEqual([
       'feishu:group:oc_1',
     ]);
+    expect(resolveConversationLogKeys('lark', 'lark:group:oc_1:thread:omt_1:om_root')).toEqual([
+      'lark:group:oc_1',
+      'lark:group:oc_1:thread:omt_1',
+    ]);
+    expect(resolveConversationLogKey('lark', 'lark:group:oc_1:thread:omt_1:om_root')).toBe(
+      'lark:group:oc_1:thread:omt_1',
+    );
   });
 });
 

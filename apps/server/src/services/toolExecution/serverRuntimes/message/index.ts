@@ -329,11 +329,10 @@ export const messageRuntime: ServerRuntimeRegistration = {
       botContext: ChatTopicBotContext,
     ): Promise<ResolvedMessageTarget | undefined> => {
       if (botContext.messengerInstallationKey) {
-        return resolveMessengerKeyTarget(
-          botContext.platform,
-          botContext.messengerInstallationKey,
-          identityOptions,
-        );
+        return resolveMessengerKeyTarget(botContext.platform, botContext.messengerInstallationKey, {
+          ...identityOptions,
+          boundPlatformThreadId: botContext.platformThreadId,
+        });
       }
       const provider = await providerModel.findEnabledByApplicationId(
         botContext.platform,
@@ -357,6 +356,7 @@ export const messageRuntime: ServerRuntimeRegistration = {
           {
             ...identityOptions,
             applicationId: provider.applicationId,
+            boundPlatformThreadId: botContext.platformThreadId,
             callerAgentId: identityOptions.callerAgentId ?? provider.agentId,
             workspaceId: context.workspaceId ?? provider.workspaceId,
           },
