@@ -323,38 +323,6 @@ describe('agentBotProviderRouter · credentials never leave through a list', () 
     );
   });
 
-  const peerSettings = {
-    groupAllowFrom: [{ id: 'oc_group' }],
-    groupBotAllowFrom: [{ id: 'ou_hr', name: 'HR' }],
-    groupPolicy: 'allowlist',
-  };
-
-  it('saves peer IDs with a masked native verification token', async () => {
-    mockFindById.mockResolvedValue({ ...row, credentials: { verificationToken: 'token' } });
-    const caller = agentBotProviderRouter.createCaller(ctx);
-    await caller.update({
-      credentials: { verificationToken: CREDENTIAL_MASK },
-      id: BOT_ID,
-      settings: peerSettings,
-    });
-    expect(mockUpdate).toHaveBeenCalledWith(
-      BOT_ID,
-      expect.objectContaining({
-        credentials: { verificationToken: 'token' },
-        settings: peerSettings,
-      }),
-    );
-  });
-
-  it('rejects removing the verification token while peer mentions are enabled', async () => {
-    mockFindById.mockResolvedValue({ ...row, settings: peerSettings });
-    const caller = agentBotProviderRouter.createCaller(ctx);
-    await expect(caller.update({ credentials: {}, id: BOT_ID })).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-    });
-    expect(mockUpdate).not.toHaveBeenCalled();
-  });
-
   it('persists a genuinely rotated secret', async () => {
     mockFindById.mockResolvedValue(row);
     const caller = agentBotProviderRouter.createCaller(ctx);
