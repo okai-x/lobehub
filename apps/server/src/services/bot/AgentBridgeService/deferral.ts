@@ -2,26 +2,25 @@ import type { ChatTopicBotContext } from '@lobechat/types';
 import type { Message, Thread } from 'chat';
 import debug from 'debug';
 
-import { TopicModel } from '@/database/models/topic';
-
 import { deferBotMessages, isDeferredMessagesAvailable } from '../deferredMessages';
 import { runDeferredReplay, scheduleDeferredReplay } from '../deferredReplay';
 import { getSourceMessages } from '../mergeMessages';
-import type { BridgeExecutionDeps, ThreadState } from './types';
+import type { ThreadState } from './types';
 
 const log = debug('lobe-server:bot:agent-bridge');
 
 /**
- * Park an inbound follow-up whose topic is still running so the completion
- * callback can replay it. Returns `false` when deferral is impossible (no
- * bot context, no Redis) — the caller then keeps the previous behavior.
+ * Park an inbound message whose thread is still running so the run's end can
+ * replay it: the completion callback in queue mode, the bridge itself in local
+ * mode. `isTopicBusy` is the caller's notion of "still running", rechecked
+ * after the write. Returns `false` when deferral is impossible (no bot
+ * context, no Redis) — the caller then keeps the previous behavior.
  */
 export async function deferWhileTopicBusy(
-  deps: Pick<BridgeExecutionDeps, 'db' | 'userId' | 'workspaceId'>,
   thread: Thread<ThreadState>,
   message: Message,
   botContext: ChatTopicBotContext | undefined,
-  topicId: string,
+  isTopicBusy: () => Promise<boolean>,
 ): Promise<boolean> {
   if (!botContext?.applicationId) return false;
   if (!isDeferredMessagesAvailable()) return false;
@@ -35,9 +34,9 @@ export async function deferWhileTopicBusy(
   );
   if (!deferred) return false;
 
-  // Completion may have drained the queue between the initial liveness
-  // check and this write. Recheck after enqueueing and initiate replay when
-  // no live operation remains; the callback covers completion after this check.
+  // Completion may have drained the queue between the initial busy check and
+  // this write. Recheck after enqueueing and initiate replay when the run is
+  // gone; the run's end covers completion after this check.
   const target = {
     applicationId: botContext.applicationId,
     messengerInstallationKey: botContext.messengerInstallationKey,
@@ -45,12 +44,7 @@ export async function deferWhileTopicBusy(
     platformThreadId: thread.id,
   };
   try {
-    const topicModel = new TopicModel(deps.db, deps.userId, deps.workspaceId);
-    const topic = await topicModel.findById(topicId);
-    const running = topic?.metadata?.runningOperation;
-    if (!running || !(await topicModel.isRunningOperationAlive(deps.db, running))) {
-      await runDeferredReplay(target);
-    }
+    if (!(await isTopicBusy())) await runDeferredReplay(target);
   } catch (error) {
     log('Post-enqueue replay failed for thread=%s: %O', thread.id, error);
     try {
@@ -61,7 +55,7 @@ export async function deferWhileTopicBusy(
   }
 
   log(
-    'handleSubscribedMessage: topic busy, deferred message=%s on thread=%s until the running operation completes',
+    'deferWhileTopicBusy: deferred message=%s on thread=%s until the running operation completes',
     message.id,
     thread.id,
   );

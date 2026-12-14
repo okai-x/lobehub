@@ -10,7 +10,10 @@ import { createAbortError } from '@/server/services/agentRuntime/abort';
 import { AiAgentService } from '@/server/services/aiAgent';
 import { isQueueAgentRuntimeEnabled } from '@/server/services/queue/impls';
 
+import { isDeferredMessagesAvailable } from '../deferredMessages';
 import type { DeferredReplayTarget } from '../deferredReplay';
+import { runDeferredReplay, scheduleDeferredReplay } from '../deferredReplay';
+import { getOriginMessageId, getSourceMessages, isReplayMessage } from '../mergeMessages';
 import type { BotReplyLocale, PlatformClient } from '../platforms';
 import {
   DEFAULT_BOT_REACTION_MODE,
@@ -103,6 +106,13 @@ export class AgentBridgeService {
    * different process.
    */
   private static activeReactions = new Map<string, ActiveReaction>();
+
+  /**
+   * Local mode: threads whose parked messages this process is replaying, and
+   * those that asked for one more pass while it did (see `drainParked`).
+   */
+  private static drainingThreads = new Set<string>();
+  private static redrainThreads = new Set<string>();
 
   /**
    * Check if a thread currently has an active agent execution.
@@ -355,8 +365,9 @@ export class AgentBridgeService {
       ((message as any).attachments as unknown[] | undefined)?.length ?? 0,
     );
 
-    // Skip if there's already an active execution for this thread
+    // Park (or, without deferral, skip) while this thread has an active execution
     if (AgentBridgeService.activeThreads.has(key)) {
+      if (await this.parkWhileThreadActive(key, thread, message, opts)) return;
       log('handleMention: skipping, thread=%s already has an active execution', thread.id);
       return;
     }
@@ -450,6 +461,7 @@ export class AgentBridgeService {
       if (!queueMode || !queueHandoffSucceeded) {
         await this.clearReaction(key, client);
       }
+      if (!queueMode) await this.finishLocalRun(key, thread, message, opts);
     }
   }
 
@@ -487,6 +499,7 @@ export class AgentBridgeService {
     // in handleMention because the thread is active — dropping the message
     // but leaving state cleared so the next message starts a fresh topic.
     if (AgentBridgeService.activeThreads.has(key)) {
+      if (await this.parkWhileThreadActive(key, thread, message, opts)) return;
       log(
         'handleSubscribedMessage: skipping, thread=%s already has an active execution',
         thread.id,
@@ -555,7 +568,9 @@ export class AgentBridgeService {
         isQueueAgentRuntimeEnabled() &&
         (await topicModel.isRunningOperationAlive(this.db, runningOperation))
       ) {
-        const deferred = await this.deferWhileTopicBusy(thread, message, botContext, topicId);
+        const deferred = await deferWhileTopicBusy(thread, message, botContext, () =>
+          this.isTopicRunning(topicId),
+        );
         if (deferred) return;
       }
     } catch (error) {
@@ -668,7 +683,9 @@ export class AgentBridgeService {
         // reservation give up with "remained busy". Same remedy — park the
         // message for replay instead of telling the user the agent failed.
         if (queueMode && isTopicBusyError(errMsg)) {
-          const deferred = await this.deferWhileTopicBusy(thread, message, botContext, topicId);
+          const deferred = await deferWhileTopicBusy(thread, message, botContext, () =>
+            this.isTopicRunning(topicId),
+          );
           if (deferred) return;
         }
 
@@ -688,6 +705,7 @@ export class AgentBridgeService {
       if (!queueMode || !queueHandoffSucceeded) {
         await this.clearReaction(key, opts.client);
       }
+      if (!queueMode) await this.finishLocalRun(key, thread, message, opts);
     }
   }
 
@@ -723,20 +741,147 @@ export class AgentBridgeService {
     return resolveFiles(message, client);
   }
 
-  /** See `deferWhileTopicBusy` in `./deferral`. */
-  private deferWhileTopicBusy(
+  /** Queue mode: whether the topic's recorded operation is still running on the job queue. */
+  private async isTopicRunning(topicId: string): Promise<boolean> {
+    const topicModel = new TopicModel(this.db, this.userId, this.workspaceId);
+    const topic = await topicModel.findById(topicId);
+    const running = topic?.metadata?.runningOperation;
+    return !!running && (await topicModel.isRunningOperationAlive(this.db, running));
+  }
+
+  /**
+   * Local mode: park a message that arrived while this process runs the
+   * thread, and show its sender 👀 so it does not look ignored. The 👀 is set
+   * before the park: the post-park recheck may replay — and finish — the turn
+   * at once, and its end is what clears the 👀. It lives on the platform
+   * message outside `activeReactions`, so the running turn's cleanup leaves it
+   * alone. Returns `false` when deferral is unavailable; the caller skips.
+   */
+  private async parkWhileThreadActive(
+    key: string,
     thread: Thread<ThreadState>,
     message: Message,
-    botContext: ChatTopicBotContext | undefined,
-    topicId: string,
+    opts: BridgeHandlerOpts,
   ): Promise<boolean> {
-    return deferWhileTopicBusy(
-      { db: this.db, userId: this.userId, workspaceId: this.workspaceId },
-      thread,
-      message,
-      botContext,
-      topicId,
+    if (isQueueAgentRuntimeEnabled()) return false;
+    if (!opts.botContext?.applicationId || !isDeferredMessagesAvailable()) return false;
+
+    const acknowledge =
+      opts.wakeKind !== 'followup' &&
+      shouldApplyReaction(opts.reactionMode ?? DEFAULT_BOT_REACTION_MODE, 'received');
+    const sources = getSourceMessages(message);
+    if (acknowledge) {
+      await this.replaceUntrackedReaction(thread, sources, opts.client, RECEIVED_REACTION_EMOJI);
+    }
+
+    const parked = await deferWhileTopicBusy(thread, message, opts.botContext, async () =>
+      AgentBridgeService.isThreadOccupied(key),
     );
+    if (!parked && acknowledge) {
+      await this.replaceUntrackedReaction(thread, sources, opts.client, null);
+    }
+    return parked;
+  }
+
+  /**
+   * Local mode, after a turn left `activeThreads`: take back the 👀 its parked
+   * sources got in `parkWhileThreadActive` (the turn's own reactions address
+   * the replay id, not the platform message), then replay whatever was parked
+   * while it ran.
+   */
+  private async finishLocalRun(
+    key: string,
+    thread: Thread<ThreadState>,
+    message: Message,
+    opts: BridgeHandlerOpts,
+  ): Promise<void> {
+    const replayed = getSourceMessages(message).filter(isReplayMessage);
+    if (replayed.length > 0) {
+      await this.replaceUntrackedReaction(thread, replayed, opts.client, null);
+    }
+    await AgentBridgeService.drainParked(key, thread.id, opts.botContext);
+  }
+
+  /** Set (or with `null` clear) the bridge's 👀 on platform messages no run tracks. */
+  private async replaceUntrackedReaction(
+    thread: Thread<ThreadState>,
+    messages: Message[],
+    client: PlatformClient | undefined,
+    emoji: string | null,
+  ): Promise<void> {
+    for (const message of messages) {
+      const messageId = getOriginMessageId(message);
+      const reactionThreadId = client?.resolveReactionThreadId?.(thread.id, messageId) ?? thread.id;
+      const messenger = client?.getMessenger(reactionThreadId);
+      await safeSideEffect(
+        () =>
+          messenger?.replaceReaction?.(messageId, emoji ? null : RECEIVED_REACTION_EMOJI, emoji) ??
+          Promise.resolve(),
+        'parked reaction',
+      );
+    }
+  }
+
+  /**
+   * Local mode: whether a parked message must wait — the thread runs a turn,
+   * or a drain is replaying it. A drain in progress is asked for one more pass
+   * so the message parked now is not left behind.
+   */
+  private static isThreadOccupied(key: string): boolean {
+    if (AgentBridgeService.activeThreads.has(key)) return true;
+    if (!AgentBridgeService.drainingThreads.has(key)) return false;
+    AgentBridgeService.redrainThreads.add(key);
+    return true;
+  }
+
+  /**
+   * Local mode: replay what was parked while this process ran the thread.
+   * Called only when a turn ends, after it left `activeThreads`, so a replayed
+   * message that finds the thread busy again is parked again, not looped.
+   *
+   * A replayed turn runs to its end inside the replay that started it, before
+   * that replay acknowledges its snapshot. Its own end therefore must not
+   * replay the snapshot again: a nested call asks the running drain for one
+   * more pass instead. Never throws — a failed replay is scheduled for retry.
+   */
+  private static async drainParked(
+    key: string,
+    platformThreadId: string,
+    botContext: ChatTopicBotContext | undefined,
+  ): Promise<void> {
+    if (!botContext?.applicationId || !isDeferredMessagesAvailable()) return;
+    if (AgentBridgeService.drainingThreads.has(key)) {
+      AgentBridgeService.redrainThreads.add(key);
+      return;
+    }
+
+    const target: DeferredReplayTarget = {
+      applicationId: botContext.applicationId,
+      messengerInstallationKey: botContext.messengerInstallationKey,
+      platform: botContext.platform,
+      platformThreadId,
+    };
+    AgentBridgeService.drainingThreads.add(key);
+    try {
+      do {
+        AgentBridgeService.redrainThreads.delete(key);
+        await runDeferredReplay(target);
+      } while (AgentBridgeService.redrainThreads.has(key));
+    } catch (error) {
+      log('drainParked: replay failed for thread=%s: %O', platformThreadId, error);
+      try {
+        await scheduleDeferredReplay(target, `local:${Date.now()}`);
+      } catch (scheduleError) {
+        log(
+          'drainParked: could not schedule replay for thread=%s: %O',
+          platformThreadId,
+          scheduleError,
+        );
+      }
+    } finally {
+      AgentBridgeService.drainingThreads.delete(key);
+      AgentBridgeService.redrainThreads.delete(key);
+    }
   }
 
   /**
