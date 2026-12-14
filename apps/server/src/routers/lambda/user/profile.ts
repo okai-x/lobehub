@@ -17,6 +17,7 @@ import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
 import { FileS3 } from '@/server/modules/S3';
 import { after } from '@/server/utils/scheduleAfterResponse';
 
+import { isOrgAdmin } from '../_helpers/orgAdminAuth';
 import { userProcedure } from './procedures';
 
 const usernameSchema = z
@@ -146,6 +147,13 @@ export const profileRouter = router({
         ctx.apiKeyScopes !== undefined && !isFullAccessApiKey(ctx.apiKeyScopes)
           ? { ...state.settings, keyVaults: undefined, market: undefined }
           : state.settings,
+      isAdmin: isOrgAdmin({
+        banned: false,
+        email: state.email,
+        emailVerified: state.emailVerified,
+        hasFederatedAccount: state.hasFederatedAccount,
+        role: state.role,
+      }),
       userId: ctx.userId,
       username: state.username,
 

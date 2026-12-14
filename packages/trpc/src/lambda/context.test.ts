@@ -9,16 +9,23 @@ import { createContextInner, createLambdaContext } from './context';
 
 const {
   mockAssertOIDCUserActive,
+  mockAuthEnv,
   mockExtractTraceContext,
   mockFindByKey,
+  mockGetBanState,
   mockGetSession,
   mockIsOIDCUserInactiveError,
   mockUpdateLastUsed,
   mockValidateOIDCJWT,
 } = vi.hoisted(() => ({
   mockAssertOIDCUserActive: vi.fn(),
+  mockAuthEnv: {
+    AUTH_ADMIN_EMAILS: '' as string | undefined,
+    ENABLE_OIDC: true,
+  },
   mockExtractTraceContext: vi.fn(),
   mockFindByKey: vi.fn(),
+  mockGetBanState: vi.fn(),
   mockGetSession: vi.fn(),
   mockIsOIDCUserInactiveError: vi.fn(),
   mockUpdateLastUsed: vi.fn(),
@@ -50,12 +57,16 @@ vi.mock('@/database/models/apiKey', () => ({
   ),
 }));
 
+vi.mock('@/database/models/user', () => ({
+  UserModel: {
+    getBanState: mockGetBanState,
+  },
+}));
+
 vi.mock('@/envs/auth', () => ({
   LOBE_CHAT_AUTH_HEADER: 'X-lobe-chat-auth',
   LOBE_CHAT_OIDC_AUTH_HEADER: 'Oidc-Auth',
-  authEnv: {
-    ENABLE_OIDC: true,
-  },
+  authEnv: mockAuthEnv,
 }));
 
 vi.mock('@/libs/observability/traceparent', () => ({
@@ -212,7 +223,16 @@ describe('createContextInner', () => {
 describe('createLambdaContext', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockAuthEnv.AUTH_ADMIN_EMAILS = '';
     mockExtractTraceContext.mockReturnValue(undefined);
+    mockGetBanState.mockResolvedValue({
+      banExpires: null,
+      banned: false,
+      email: 'member@pranalab.ai',
+      emailVerified: true,
+      hasFederatedAccount: false,
+      sessionActive: true,
+    });
     mockGetSession.mockResolvedValue({ user: { id: 'session-user' } });
     mockAssertOIDCUserActive.mockResolvedValue(undefined);
     mockIsOIDCUserInactiveError.mockReturnValue(false);
@@ -607,5 +627,124 @@ describe('createLambdaContext', () => {
 
     expect(context.userId).toBeUndefined();
     expect(context.resHeaders?.get(AUTH_FAILURE_HEADER)).toBe('no_token');
+  });
+
+  it('rejects API key auth when the key owner is banned', async () => {
+    vi.mocked(ApiKeyModel.findByKey).mockResolvedValue(makeApiKeyRecord(null));
+    mockGetBanState.mockResolvedValueOnce({
+      banExpires: null,
+      banned: true,
+      email: 'banned@pranalab.ai',
+      emailVerified: true,
+      hasFederatedAccount: false,
+    });
+
+    const request = new NextRequest('https://example.com/trpc/lambda', {
+      headers: { 'X-API-Key': `${API_KEY_PREFIX}aaaaaaaaaaaaaaaa` },
+    });
+
+    const context = await createLambdaContext(request);
+
+    expect(context.userId).toBeNull();
+    expect(mockGetSession).not.toHaveBeenCalled();
+  });
+
+  it('rejects API key auth for an unverified allowlisted email when banned', async () => {
+    mockAuthEnv.AUTH_ADMIN_EMAILS = 'founder@pranalab.ai';
+    vi.mocked(ApiKeyModel.findByKey).mockResolvedValue(makeApiKeyRecord(null));
+    mockGetBanState.mockResolvedValueOnce({
+      banExpires: null,
+      banned: true,
+      email: 'founder@pranalab.ai',
+      emailVerified: false,
+      hasFederatedAccount: false,
+    });
+
+    const request = new NextRequest('https://example.com/trpc/lambda', {
+      headers: { 'X-API-Key': `${API_KEY_PREFIX}aaaaaaaaaaaaaaaa` },
+    });
+
+    const context = await createLambdaContext(request);
+
+    expect(context.userId).toBeNull();
+  });
+
+  it('preserves API key auth for a verified/federated AUTH_ADMIN_EMAILS super-admin even if banned', async () => {
+    mockAuthEnv.AUTH_ADMIN_EMAILS = 'founder@pranalab.ai';
+    vi.mocked(ApiKeyModel.findByKey).mockResolvedValue(makeApiKeyRecord('ws-1'));
+    mockGetBanState.mockResolvedValueOnce({
+      banExpires: null,
+      banned: true,
+      email: 'founder@pranalab.ai',
+      emailVerified: false,
+      hasFederatedAccount: true,
+    });
+
+    const request = new NextRequest('https://example.com/trpc/lambda', {
+      headers: { 'X-API-Key': `${API_KEY_PREFIX}aaaaaaaaaaaaaaaa` },
+    });
+
+    const context = await createLambdaContext(request);
+
+    expect(context.userId).toBe('api-user');
+    expect(context.apiKeyWorkspaceId).toBe('ws-1');
+  });
+
+  it('rejects Better Auth session auth when the user is banned', async () => {
+    mockGetSession.mockResolvedValueOnce({
+      user: { banned: true, email: 'banned@pranalab.ai', id: 'banned-user' },
+    });
+    mockGetBanState.mockResolvedValueOnce({
+      banExpires: null,
+      banned: true,
+      email: 'banned@pranalab.ai',
+      emailVerified: true,
+      hasFederatedAccount: false,
+    });
+
+    const context = await createLambdaContext(new NextRequest('https://example.com/trpc/lambda'));
+
+    expect(context.userId).toBeNull();
+    expect(context.resHeaders?.get(AUTH_FAILURE_HEADER)).toBe('user_inactive');
+  });
+
+  it('preserves Better Auth session auth for a verified/federated AUTH_ADMIN_EMAILS super-admin', async () => {
+    mockAuthEnv.AUTH_ADMIN_EMAILS = 'founder@pranalab.ai';
+    mockGetSession.mockResolvedValueOnce({
+      user: { banned: true, email: 'founder@pranalab.ai', id: 'founder-user' },
+    });
+    mockGetBanState.mockResolvedValueOnce({
+      banExpires: null,
+      banned: true,
+      email: 'founder@pranalab.ai',
+      emailVerified: false,
+      hasFederatedAccount: true,
+      sessionActive: true,
+    });
+
+    const context = await createLambdaContext(new NextRequest('https://example.com/trpc/lambda'));
+
+    expect(context.userId).toBe('founder-user');
+  });
+
+  it('rejects a Better Auth session whose auth_sessions row was revoked even when user is unbanned', async () => {
+    mockGetSession.mockResolvedValueOnce({
+      session: { token: 'revoked-tok' },
+      user: { banned: false, email: 'bob@pranalab.ai', id: 'user-bob' },
+    });
+    mockGetBanState.mockResolvedValueOnce({
+      banExpires: null,
+      banned: false,
+      email: 'bob@pranalab.ai',
+      emailVerified: true,
+      hasFederatedAccount: false,
+      sessionActive: false,
+    });
+
+    const context = await createLambdaContext(new NextRequest('https://example.com/trpc/lambda'));
+
+    expect(context.userId).toBeNull();
+    expect(context.resHeaders?.get(AUTH_FAILURE_HEADER)).toBe('user_inactive');
+    expect(mockGetBanState).toHaveBeenCalledWith(expect.anything(), 'user-bob', 'revoked-tok');
   });
 });

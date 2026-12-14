@@ -17,6 +17,8 @@ declare global {
     interface ProcessEnv {
       /** Comma-separated origins merged into Better Auth's resolved trusted origins. */
       AUTH_ADDITIONAL_TRUSTED_ORIGINS?: string;
+      /** Comma-separated emails with immutable organization super-admin access. */
+      AUTH_ADMIN_EMAILS?: string;
       AUTH_ALLOWED_EMAILS?: string;
       AUTH_APPLE_APP_BUNDLE_IDENTIFIER?: string;
       AUTH_APPLE_CLIENT_ID?: string;
@@ -130,6 +132,7 @@ export const getAuthConfig = () => {
       AUTH_TRUSTED_ORIGINS: z.string().optional(),
       AUTH_EMAIL_VERIFICATION: z.boolean().optional().default(false),
       AUTH_ENABLE_MAGIC_LINK: z.boolean().optional().default(false),
+      AUTH_ADMIN_EMAILS: z.string().optional(),
       AUTH_ALLOWED_EMAILS: z.string().optional(),
       AUTH_DISABLE_EMAIL_PASSWORD: z.boolean().optional().default(false),
 
@@ -228,6 +231,7 @@ export const getAuthConfig = () => {
       AUTH_SECRET: process.env.AUTH_SECRET,
       AUTH_SSO_PROVIDERS: process.env.AUTH_SSO_PROVIDERS,
       AUTH_TRUSTED_ORIGINS: process.env.AUTH_TRUSTED_ORIGINS,
+      AUTH_ADMIN_EMAILS: process.env.AUTH_ADMIN_EMAILS,
       AUTH_ALLOWED_EMAILS: process.env.AUTH_ALLOWED_EMAILS,
       AUTH_DISABLE_EMAIL_PASSWORD: process.env.AUTH_DISABLE_EMAIL_PASSWORD === '1',
 
