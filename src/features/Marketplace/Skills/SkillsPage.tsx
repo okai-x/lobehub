@@ -24,6 +24,7 @@ import { useDiscoverStore } from '@/store/discover';
 import { skillSelectors } from '@/store/discover/selectors';
 import { useToolStore } from '@/store/tool';
 import { agentSkillsSelectors } from '@/store/tool/selectors';
+import type { AgentSkillListItem } from '@/store/tool/slices/agentSkills/projection';
 import { SkillCategory, SkillSorts } from '@/types/discover';
 import { isMobileSurface } from '@/utils/mobileSurface';
 
@@ -32,6 +33,7 @@ import { catalogStyles } from '../Catalog/styles';
 import BackLink from './BackLink';
 import { CustomSkills, useCustomSkills } from './CustomSkills';
 import GithubImportPage from './github/GithubImportPage';
+import { marketCatalogIdentifier } from './github/githubInstalled';
 import { GithubAddressRow } from './github/GithubRows';
 import {
   GithubSearchResults,
@@ -73,9 +75,24 @@ const styles = stylex.create({
 const matches = (skill: SkillSummary, query: string) => {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-  return [skill.name, skill.identifier, skill.description ?? ''].some((text) =>
-    text.toLowerCase().includes(q),
+  return [skill.name, skill.identifier, skill.marketIdentifier ?? '', skill.description ?? ''].some(
+    (text) => text.toLowerCase().includes(q),
   );
+};
+
+/**
+ * Project an installed official Market row into a grid cell. Preserves the
+ * persisted DB `identifier` for assistant plugin lookups while exposing the
+ * canonical Market catalog slug for Market detail RPCs and navigation.
+ */
+export const toInstalledSkillSummary = (skill: AgentSkillListItem): SkillSummary => {
+  const marketIdentifier = marketCatalogIdentifier(skill) ?? undefined;
+  return {
+    description: skill.description,
+    identifier: skill.identifier,
+    ...(marketIdentifier && marketIdentifier !== skill.identifier ? { marketIdentifier } : {}),
+    name: skill.name,
+  };
 };
 
 /** The market skills already in the library, as rows. */
@@ -83,15 +100,7 @@ const useInstalledSkills = () => {
   const useFetchAgentSkills = useToolStore((s) => s.useFetchAgentSkills);
   useFetchAgentSkills(true);
   const installed = useToolStore(agentSkillsSelectors.getMarketAgentSkills);
-  return useMemo<SkillSummary[]>(
-    () =>
-      installed.map((skill) => ({
-        description: skill.description,
-        identifier: skill.identifier,
-        name: skill.name,
-      })),
-    [installed],
-  );
+  return useMemo<SkillSummary[]>(() => installed.map(toInstalledSkillSummary), [installed]);
 };
 
 /** A market query's rows, its total and the paging flags. */
@@ -130,7 +139,11 @@ const SkillGrid = memo<{ skills: SkillSummary[]; withAgents?: boolean }>(
         getKey={skillKey}
         items={skills}
         renderItem={(skill) => (
-          <SkillRow showAgents={withAgents} skill={skill} onOpen={() => open(skill.identifier)} />
+          <SkillRow
+            showAgents={withAgents}
+            skill={skill}
+            onOpen={() => open(skill.marketIdentifier ?? skill.identifier)}
+          />
         )}
       />
     );

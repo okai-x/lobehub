@@ -538,6 +538,8 @@ class DiscoverService {
   // ============================== Skills Market ==============================
 
   getSkillCategories = async (params: CategoryListQuery = {}): Promise<SkillCategoryItem[]> => {
+    await this.safeInjectMPToken();
+
     const locale = globalHelpers.getCurrentLanguage();
     return lambdaClient.market.skill.getSkillCategories.query({
       ...params,
@@ -545,14 +547,21 @@ class DiscoverService {
     });
   };
 
-  getSkillComments = async (params: SkillCommentsQueryParams): Promise<SkillCommentListResponse> =>
-    lambdaClient.market.skill.getSkillComments.query(params);
+  getSkillComments = async (
+    params: SkillCommentsQueryParams,
+  ): Promise<SkillCommentListResponse> => {
+    await this.safeInjectMPToken();
+
+    return lambdaClient.market.skill.getSkillComments.query(params);
+  };
 
   getSkillDetail = async (params: {
     identifier: string;
     locale?: string;
     version?: string;
   }): Promise<DiscoverSkillDetail> => {
+    await this.safeInjectMPToken();
+
     const locale = globalHelpers.getCurrentLanguage();
     return lambdaClient.market.skill.getSkillDetail.query({
       ...params,
@@ -561,6 +570,8 @@ class DiscoverService {
   };
 
   getSkillList = async (params: SkillQueryParams = {}): Promise<SkillListResponse> => {
+    await this.safeInjectMPToken();
+
     const locale = globalHelpers.getCurrentLanguage();
     return lambdaClient.market.skill.getSkillList.query({
       ...params,
@@ -570,8 +581,11 @@ class DiscoverService {
     });
   };
 
-  getSkillRatingDistribution = async (identifier: string): Promise<SkillRatingDistribution> =>
-    lambdaClient.market.skill.getSkillRatingDistribution.query({ identifier });
+  getSkillRatingDistribution = async (identifier: string): Promise<SkillRatingDistribution> => {
+    await this.safeInjectMPToken();
+
+    return lambdaClient.market.skill.getSkillRatingDistribution.query({ identifier });
+  };
 
   reportSkillEvent = async (eventData: { event: string; identifier: string; source?: string }) => {
     const allow = userGeneralSettingsSelectors.telemetry(useUserStore.getState());

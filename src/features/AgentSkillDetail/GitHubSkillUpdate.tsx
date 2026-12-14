@@ -19,15 +19,13 @@ import { GitBranch, GitCommitHorizontal, RefreshCw } from 'lucide-react';
 import { memo, type MouseEvent, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { githubSkillUrl } from '@/features/Marketplace/Skills/github/githubInstalled';
 import { usePermission } from '@/hooks/usePermission';
 import { useResourceManageable } from '@/hooks/useResourceManageable';
 import { useToolStore } from '@/store/tool';
 import { AGENT_SKILL_LIST_KEY } from '@/store/tool/slices/agentSkills/projection';
 
-export const hasGitHubSource = (skill: SkillListItem) =>
-  !!skill.upstream ||
-  (skill.source === 'market' &&
-    /^(?:https?:\/\/)?(?:github\.com\/|[\w.-]+\/[\w.-]+$)/.test(skill.manifest?.sourceUrl ?? ''));
+export const hasGitHubSource = (skill: SkillListItem) => Boolean(githubSkillUrl(skill));
 
 const useGitHubSkillCheck = (id: string) => {
   const checks = useToolStore((s) => s.useCheckGitHubSkills)();

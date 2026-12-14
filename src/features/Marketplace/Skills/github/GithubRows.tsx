@@ -2,7 +2,13 @@ import type { GitHubSkillCheck } from '@lobechat/types';
 import { ActionIcon, Avatar, Button, DropdownMenu, Icon, Text } from '@lobehub/ui';
 import { GithubIcon } from '@lobehub/ui/icons';
 import * as stylex from '@stylexjs/stylex';
-import { ExternalLinkIcon, MoreHorizontalIcon, StarIcon, Trash2Icon } from 'lucide-react';
+import {
+  ExternalLinkIcon,
+  MoreHorizontalIcon,
+  RefreshCwIcon,
+  StarIcon,
+  Trash2Icon,
+} from 'lucide-react';
 import { memo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -114,16 +120,58 @@ export const GithubRepoRow = memo<{ hit: GithubRepoHit; onOpen: () => void }>(({
 
 GithubRepoRow.displayName = 'MarketGithubRepoRow';
 
+/** Menu item descriptors for an installed GitHub skill row. */
+export const githubSkillMenuItems = ({
+  labels,
+  onOpenOnGithub,
+  onRescan,
+  onUninstall,
+}: {
+  labels: { openOnGithub: string; rescanRepo: string; uninstall: string };
+  onOpenOnGithub?: () => void;
+  onRescan?: () => void;
+  onUninstall: () => void;
+}) => [
+  ...(onRescan
+    ? [
+        {
+          icon: <Icon icon={RefreshCwIcon} />,
+          key: 'rescan',
+          label: labels.rescanRepo,
+          onClick: onRescan,
+        },
+      ]
+    : []),
+  ...(onOpenOnGithub
+    ? [
+        {
+          icon: <Icon icon={ExternalLinkIcon} />,
+          key: 'open',
+          label: labels.openOnGithub,
+          onClick: onOpenOnGithub,
+        },
+      ]
+    : []),
+  {
+    danger: true,
+    icon: <Icon icon={Trash2Icon} />,
+    key: 'uninstall',
+    label: labels.uninstall,
+    onClick: onUninstall,
+  },
+];
+
 /**
  * A skill installed from GitHub: its repository under the name, and an Update
- * button when GitHub has a newer version. Its menu opens it on GitHub or
- * uninstalls it; the row itself opens its repository page to rescan.
+ * button when GitHub has a newer version. Clicking the row opens its details;
+ * its menu rescans the repository, opens it on GitHub or uninstalls it.
  */
 export const GithubSkillRow = memo<{
   check?: GitHubSkillCheck;
   onOpen: () => void;
+  onRescan?: () => void;
   skill: AgentSkillListItem;
-}>(({ check, onOpen, skill }) => {
+}>(({ check, onOpen, onRescan, skill }) => {
   const { t } = useTranslation('setting');
   const { error, pending, update } = useApplyGithubUpdate(skill.id, check);
   const { failed: uninstallFailed, removing, uninstall } = useUninstallLibrarySkill(skill.id);
@@ -143,27 +191,24 @@ export const GithubSkillRow = memo<{
           )}
           <DropdownMenu
             placement={'bottomRight'}
-            items={[
-              ...(sourceUrl
-                ? [
-                    {
-                      icon: <Icon icon={ExternalLinkIcon} />,
-                      key: 'open',
-                      label: t('market.skills.github.openOnGithub'),
-                      onClick: () => window.open(sourceUrl, '_blank', 'noopener,noreferrer'),
-                    },
-                  ]
-                : []),
-              {
-                danger: true,
-                icon: <Icon icon={Trash2Icon} />,
-                key: 'uninstall',
-                label: t('market.skills.uninstall'),
-                onClick: () => void uninstall(),
+            items={githubSkillMenuItems({
+              labels: {
+                openOnGithub: t('market.skills.github.openOnGithub'),
+                rescanRepo: t('market.skills.github.rescanRepo'),
+                uninstall: t('market.skills.uninstall'),
               },
-            ]}
+              onOpenOnGithub: sourceUrl
+                ? () => window.open(sourceUrl, '_blank', 'noopener,noreferrer')
+                : undefined,
+              onRescan,
+              onUninstall: () => void uninstall(),
+            })}
           >
-            <ActionIcon icon={MoreHorizontalIcon} loading={removing} />
+            <ActionIcon
+              icon={MoreHorizontalIcon}
+              loading={removing}
+              title={t('connectorMarket.action.manage')}
+            />
           </DropdownMenu>
         </>
       }

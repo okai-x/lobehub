@@ -1,3 +1,5 @@
+import { MarketAPIError } from '@lobehub/market-sdk';
+import { serialize } from 'cookie';
 import debug from 'debug';
 import { z } from 'zod';
 
@@ -9,6 +11,79 @@ import { SkillSorts } from '@/types/discover';
 import { mapMarketError } from './marketError';
 
 const log = debug('lambda-router:market:skill');
+
+interface PublicMarketFallbackContext {
+  cookieMarketAccessToken?: string;
+  marketAccessToken?: string;
+  marketAccessTokenSource?: 'cookie' | 'db';
+  marketService: MarketService;
+  marketUserInfo?: NonNullable<ConstructorParameters<typeof MarketService>[0]>['userInfo'];
+  resHeaders?: Headers;
+}
+
+const isMarketUnauthorized = (error: unknown): boolean =>
+  error instanceof MarketAPIError && error.status === 401;
+
+export const clearExpiredMarketCookies = (resHeaders?: Headers): void => {
+  resHeaders?.append('Set-Cookie', serialize('mp_token_status', '', { maxAge: -1, path: '/' }));
+  resHeaders?.append(
+    'Set-Cookie',
+    serialize('mp_token', '', { httpOnly: true, maxAge: -1, path: '/' }),
+  );
+};
+
+const withPublicMarketFallback = async <T>(
+  ctx: PublicMarketFallbackContext,
+  operation: (marketService: MarketService) => Promise<T>,
+): Promise<T> => {
+  try {
+    return await operation(ctx.marketService);
+  } catch (error) {
+    if (!isMarketUnauthorized(error) || !ctx.marketAccessToken) {
+      throw error;
+    }
+
+    if (ctx.marketAccessTokenSource === 'db') {
+      if (ctx.cookieMarketAccessToken && ctx.cookieMarketAccessToken !== ctx.marketAccessToken) {
+        log(
+          'Upstream Market rejected database OAuth token (401); retrying with browser mp_token cookie',
+        );
+        try {
+          return await operation(
+            new MarketService({
+              accessToken: ctx.cookieMarketAccessToken,
+              userInfo: ctx.marketUserInfo,
+            }),
+          );
+        } catch (cookieError) {
+          if (!isMarketUnauthorized(cookieError)) {
+            throw cookieError;
+          }
+
+          log(
+            'Browser mp_token cookie also rejected (401); clearing cookies and retrying anonymously',
+          );
+          clearExpiredMarketCookies(ctx.resHeaders);
+          return operation(new MarketService({ userInfo: ctx.marketUserInfo }));
+        }
+      }
+
+      log('Upstream Market rejected database OAuth token (401); retrying anonymously');
+      return operation(new MarketService({ userInfo: ctx.marketUserInfo }));
+    }
+
+    if (ctx.marketAccessTokenSource === 'cookie') {
+      log(
+        'Upstream Market rejected stale mp_token cookie (401); clearing cookies and retrying anonymously',
+      );
+      clearExpiredMarketCookies(ctx.resHeaders);
+    } else {
+      log('Upstream Market rejected access token (401); retrying anonymously');
+    }
+
+    return operation(new MarketService({ userInfo: ctx.marketUserInfo }));
+  }
+};
 
 // Public procedure with optional user info for trusted client token
 const marketProcedure = publicProcedure
@@ -39,7 +114,9 @@ export const skillRouter = router({
       log('getSkillCategories input: %O', input);
 
       try {
-        return await ctx.marketService.getSkillCategories(input);
+        return await withPublicMarketFallback(ctx, (marketService) =>
+          marketService.getSkillCategories(input),
+        );
       } catch (error) {
         log('Error fetching skill categories: %O', error);
         throw mapMarketError(error, 'Failed to fetch skill categories');
@@ -61,7 +138,9 @@ export const skillRouter = router({
 
       try {
         const { identifier, ...params } = input;
-        return await ctx.marketService.getSkillComments(identifier, params);
+        return await withPublicMarketFallback(ctx, (marketService) =>
+          marketService.getSkillComments(identifier, params),
+        );
       } catch (error) {
         log('Error fetching skill comments: %O', error);
         throw mapMarketError(error, 'Failed to fetch skill comments');
@@ -84,15 +163,17 @@ export const skillRouter = router({
         // (e.g. the chat tools panel renders one detail query per installed
         // skill), so it must stay a single upstream request. Related skills
         // are composed client-side from getSkillList (useFetchRelatedSkills).
-        const detail = await ctx.marketService.getSkillDetail(input.identifier, {
-          locale: input.locale,
-          version: input.version,
-        });
+        return await withPublicMarketFallback(ctx, async (marketService) => {
+          const detail = await marketService.getSkillDetail(input.identifier, {
+            locale: input.locale,
+            version: input.version,
+          });
 
-        return {
-          ...detail,
-          downloadUrl: ctx.marketService.getSkillDownloadUrl(input.identifier, input.version),
-        };
+          return {
+            ...detail,
+            downloadUrl: marketService.getSkillDownloadUrl(input.identifier, input.version),
+          };
+        });
       } catch (error) {
         log('Error fetching skill detail: %O', error);
         throw mapMarketError(error, 'Failed to fetch skill detail');
@@ -117,7 +198,9 @@ export const skillRouter = router({
       log('getSkillList input: %O', input);
 
       try {
-        return await ctx.marketService.searchSkill(input ?? {});
+        return await withPublicMarketFallback(ctx, (marketService) =>
+          marketService.searchSkill(input ?? {}),
+        );
       } catch (error) {
         log('Error fetching skill list: %O', error);
         throw mapMarketError(error, 'Failed to fetch skill list');
@@ -130,7 +213,9 @@ export const skillRouter = router({
       log('getSkillRatingDistribution input: %O', input);
 
       try {
-        return await ctx.marketService.getSkillRatingDistribution(input.identifier);
+        return await withPublicMarketFallback(ctx, (marketService) =>
+          marketService.getSkillRatingDistribution(input.identifier),
+        );
       } catch (error) {
         log('Error fetching skill rating distribution: %O', error);
         throw mapMarketError(error, 'Failed to fetch skill rating distribution');

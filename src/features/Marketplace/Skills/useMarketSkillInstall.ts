@@ -4,6 +4,8 @@ import { agentSkillService } from '@/services/skill';
 import { useToolStore } from '@/store/tool';
 import { agentSkillsSelectors } from '@/store/tool/selectors';
 
+import { findInstalledMarketSkill } from './github/githubInstalled';
+
 /**
  * Whether a market skill is installed in the active scope, and the actions that
  * install and uninstall it. Installing only adds it to the skill library;
@@ -12,9 +14,7 @@ import { agentSkillsSelectors } from '@/store/tool/selectors';
 export const useMarketSkillInstall = (identifier: string) => {
   // The library row, whose id the uninstall needs.
   const installedId = useToolStore(
-    (s) =>
-      agentSkillsSelectors.getMarketAgentSkills(s).find((skill) => skill.identifier === identifier)
-        ?.id,
+    (s) => findInstalledMarketSkill(agentSkillsSelectors.getMarketAgentSkills(s), identifier)?.id,
   );
   const installed = !!installedId;
   const refreshAgentSkills = useToolStore((s) => s.refreshAgentSkills);

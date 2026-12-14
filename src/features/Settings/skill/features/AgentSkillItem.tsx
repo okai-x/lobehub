@@ -23,6 +23,10 @@ import {
   GitHubSkillUpdateIndicator,
   hasGitHubSource,
 } from '@/features/AgentSkillDetail/GitHubSkillUpdate';
+import {
+  isMarketCatalogSkill,
+  marketCatalogIdentifier,
+} from '@/features/Marketplace/Skills/github/githubInstalled';
 import NavItem from '@/features/NavPanel/components/NavItem';
 import { usePermission } from '@/hooks/usePermission';
 import { useResourceManageable } from '@/hooks/useResourceManageable';
@@ -57,12 +61,12 @@ const AgentSkillItem = memo<AgentSkillItemProps>(({ skill, isSelected, onSelect 
 
   const renderIcon = (size: number, marketSize = size) => {
     const fallback = <Icon icon={SkillsIcon} size={size} />;
-    if (skill.source !== 'market') return fallback;
+    if (!isMarketCatalogSkill(skill)) return fallback;
 
     return (
       <MarketSkillIcon
         fallback={fallback}
-        identifier={skill.identifier}
+        identifier={marketCatalogIdentifier(skill) ?? skill.identifier}
         name={skill.name}
         size={marketSize}
       />
