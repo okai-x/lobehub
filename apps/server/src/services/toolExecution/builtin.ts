@@ -11,10 +11,10 @@ import { checkToolArguments, safeParseJSON } from '@lobechat/utils';
 import { parseShellCommandSegments } from '@lobechat/utils/shellCommandParsing';
 import debug from 'debug';
 
-import { UserModel } from '@/database/models/user';
 import { isShareBlockedBuiltinDispatch } from '@/server/services/aiAgent/shareGate';
 import { ComposioService } from '@/server/services/composio';
 import { MarketService } from '@/server/services/market';
+import { readMarketAccessToken } from '@/server/services/market/userToken';
 
 import { getServerRuntime, hasServerRuntime } from './serverRuntimes';
 import { type IToolExecutor, type ToolExecutionContext, type ToolExecutionResult } from './types';
@@ -119,14 +119,8 @@ export class BuiltinToolsExecutor implements IToolExecutor {
     )
       return this._marketService.service;
 
-    let accessToken: string | undefined;
-    try {
-      const userModel = new UserModel(this.db, this.userId);
-      const settings = await userModel.getUserSettings();
-      accessToken = (settings?.market as any)?.accessToken;
-    } catch {
-      // non-fatal — MarketService will fall back to trustedClientToken
-    }
+    // Non-fatal — MarketService falls back to trustedClientToken.
+    const accessToken = await readMarketAccessToken(this.db, this.userId).catch(() => undefined);
 
     const service = new MarketService({
       accessToken,

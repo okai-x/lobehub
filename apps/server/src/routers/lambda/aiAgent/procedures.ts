@@ -5,13 +5,13 @@ import { wsCompatProcedure } from '@/business/server/trpc-middlewares/workspaceA
 import { MessageModel } from '@/database/models/message';
 import { ThreadModel } from '@/database/models/thread';
 import { TopicModel } from '@/database/models/topic';
-import { UserModel } from '@/database/models/user';
 import { heteroAuthedProcedure } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 import { AgentRuntimeService } from '@/server/services/agentRuntime';
 import { AiAgentService } from '@/server/services/aiAgent';
 import { AiChatService } from '@/server/services/aiChat';
 import { HeterogeneousAgentService } from '@/server/services/heterogeneousAgent';
+import { readMarketAccessToken } from '@/server/services/market/userToken';
 
 export const aiAgentBaseProcedure = wsCompatProcedure.use(serverDatabase);
 
@@ -21,14 +21,10 @@ export const aiAgentProcedure = aiAgentBaseProcedure.use(async (opts) => {
 
   // Read market accessToken from user_settings.market so server-side agent runtime
   // can authenticate with the Market API for creds operations.
-  let marketAccessToken: string | undefined;
-  try {
-    const userModel = new UserModel(ctx.serverDB!, ctx.userId);
-    const settings = await userModel.getUserSettings();
-    marketAccessToken = (settings?.market as any)?.accessToken;
-  } catch {
-    // non-fatal — MarketService will fall back to trustedClientToken
-  }
+  // Non-fatal — MarketService falls back to trustedClientToken.
+  const marketAccessToken = await readMarketAccessToken(ctx.serverDB!, ctx.userId).catch(
+    () => undefined,
+  );
 
   return opts.next({
     ctx: {

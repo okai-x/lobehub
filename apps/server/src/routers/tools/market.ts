@@ -21,6 +21,7 @@ import { DiscoverService } from '@/server/services/discover';
 import { FileService } from '@/server/services/file';
 import { MarketService } from '@/server/services/market';
 import { listSkillToolsWithLiveFallback } from '@/server/services/market/listSkillToolsWithLiveFallback';
+import { readMarketAccessToken } from '@/server/services/market/userToken';
 import {
   contentBlocksToString,
   processContentBlocks,
@@ -383,23 +384,12 @@ const execInSandboxHandler = async ({
       throw error;
     }
 
-    const errorMessage = (error as Error).message;
-
-    // Check for authentication errors thrown as exceptions
-    if (
-      errorMessage.toLowerCase().includes('invalid_token') ||
-      errorMessage.toLowerCase().includes('token expired') ||
-      errorMessage.toLowerCase().includes('unauthorized')
-    ) {
-      throw new TRPCError({
-        code: 'UNAUTHORIZED',
-        message: MARKET_AUTH_REQUIRED_MESSAGE,
-      });
-    }
+    // Authentication errors thrown as exceptions
+    if (isSandboxAuthError(error as Error)) throwSandboxAuthError();
 
     return {
       error: {
-        message: errorMessage,
+        message: (error as Error).message,
         name: (error as Error).name,
       },
       result: null,
@@ -431,8 +421,7 @@ export const marketRouter = router({
 
         if (!trustedClientEnabled) {
           // Query user_settings to get market.accessToken only if trusted client is not enabled
-          const userState = await ctx.userModel.getUserState(async () => ({}));
-          userAccessToken = userState.settings?.market?.accessToken;
+          userAccessToken = await readMarketAccessToken(ctx.serverDB, ctx.userId);
 
           log('callCloudMcpEndpoint: userAccessToken exists=%s', !!userAccessToken);
 
@@ -845,19 +834,10 @@ export const marketRouter = router({
           throw error;
         }
 
-        const errorMessage = (error as Error).message;
-
-        // Check for authentication errors
-        if (
-          errorMessage.toLowerCase().includes('invalid_token') ||
-          errorMessage.toLowerCase().includes('token expired') ||
-          errorMessage.toLowerCase().includes('unauthorized')
-        ) {
-          throwSandboxAuthError();
-        }
+        if (isSandboxAuthError(error as Error)) throwSandboxAuthError();
 
         return {
-          error: { message: errorMessage },
+          error: { message: (error as Error).message },
           filename,
           success: false,
         } as ExportAndUploadFileResult;

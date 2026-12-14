@@ -2,8 +2,10 @@ import type { SandboxCallToolResult, SandboxMode } from '@lobechat/builtin-tool-
 import type { CodeInterpreterToolName } from '@lobehub/market-sdk';
 import debug from 'debug';
 
+import { MARKET_AUTH_REQUIRED_TOOL_MESSAGE } from '@/server/services/market/authRequired';
 import { getToolAccessDeniedError } from '@/server/services/toolExecution/errorClassification';
 
+import { isSandboxAuthError } from '../errors';
 import { SandboxMiddlewareService } from '../service';
 import type {
   SandboxProvider,
@@ -15,6 +17,19 @@ import type {
 } from '../types';
 
 const log = debug('lobe-server:sandbox:market');
+
+/**
+ * A Market error as the sandbox result carries it. An authorization failure reads as
+ * {@link MARKET_AUTH_REQUIRED_TOOL_MESSAGE} for the model, and keeps an auth code as
+ * its name so `isSandboxAuthError` still raises the re-auth prompt on the client.
+ */
+const sandboxError = (error: { message: string; name?: string }) => {
+  if (!isSandboxAuthError(error)) return error;
+  return {
+    message: MARKET_AUTH_REQUIRED_TOOL_MESSAGE,
+    name: isSandboxAuthError({ name: error.name }) ? error.name : 'unauthorized',
+  };
+};
 const REDACTED_SANDBOX_PARAM = '[redacted]';
 // `GIT_CONFIG_VALUE_<n>` carries the clone credential an environment's
 // initializer exports for git; see `buildSandboxEnvironmentInitCommand`.
@@ -112,10 +127,12 @@ export class MarketSandboxProvider implements SandboxProvider {
 
       if (!response.success) {
         return {
-          error: getToolAccessDeniedError(response.error, response.error?.message || '') || {
-            message: response.error?.message || 'Unknown error',
-            name: response.error?.code,
-          },
+          error:
+            getToolAccessDeniedError(response.error, response.error?.message || '') ||
+            sandboxError({
+              message: response.error?.message || 'Unknown error',
+              name: response.error?.code,
+            }),
           result: null,
           sessionExpiredAndRecreated: false,
           success: false,
@@ -131,10 +148,9 @@ export class MarketSandboxProvider implements SandboxProvider {
       log('Error calling sandbox tool %s: %O', toolName, error);
 
       return {
-        error: getToolAccessDeniedError(error, (error as Error).message) || {
-          message: (error as Error).message,
-          name: (error as Error).name,
-        },
+        error:
+          getToolAccessDeniedError(error, (error as Error).message) ||
+          sandboxError({ message: (error as Error).message, name: (error as Error).name }),
         result: null,
         sessionExpiredAndRecreated: false,
         success: false,
@@ -179,10 +195,12 @@ export class MarketSandboxProvider implements SandboxProvider {
 
       if (!response.success) {
         return {
-          error: getToolAccessDeniedError(response.error, response.error?.message || '') || {
-            message: response.error?.message || 'Failed to export file from sandbox',
-            name: response.error?.code,
-          },
+          error:
+            getToolAccessDeniedError(response.error, response.error?.message || '') ||
+            sandboxError({
+              message: response.error?.message || 'Failed to export file from sandbox',
+              name: response.error?.code,
+            }),
           success: false,
         };
       }
@@ -206,9 +224,9 @@ export class MarketSandboxProvider implements SandboxProvider {
       log('Error exporting file: %O', error);
 
       return {
-        error: getToolAccessDeniedError(error, (error as Error).message) || {
-          message: (error as Error).message,
-        },
+        error:
+          getToolAccessDeniedError(error, (error as Error).message) ||
+          sandboxError({ message: (error as Error).message }),
         success: false,
       };
     }

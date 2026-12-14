@@ -3,13 +3,13 @@ import { CredsIdentifier, type ICredsService } from '@lobechat/builtin-tool-cred
 import { CredsExecutionRuntime } from '@lobechat/builtin-tool-creds/executionRuntime';
 import debug from 'debug';
 
-import { UserModel } from '@/database/models/user';
 import { WorkspaceMemberModel } from '@/database/models/workspaceMember';
 import {
   authorizeDeviceCredential,
   checkDeviceCredential,
 } from '@/server/services/managedDeviceCredential/tools';
 import type { MarketService } from '@/server/services/market';
+import { readMarketAccessToken } from '@/server/services/market/userToken';
 import {
   getSandboxProviderKind,
   MarketSandboxProvider,
@@ -283,16 +283,10 @@ export const credsRuntime: ServerRuntimeRegistration = {
     );
 
     // Read market accessToken from DB so server-side creds runtime can authenticate.
-    let accessToken: string | undefined;
-    if (context.serverDB) {
-      try {
-        const userModel = new UserModel(context.serverDB, context.userId);
-        const settings = await userModel.getUserSettings();
-        accessToken = (settings?.market as any)?.accessToken;
-      } catch {
-        // non-fatal — MarketService will fall back to trustedClientToken
-      }
-    }
+    // Non-fatal — MarketService falls back to trustedClientToken.
+    const accessToken = context.serverDB
+      ? await readMarketAccessToken(context.serverDB, context.userId).catch(() => undefined)
+      : undefined;
 
     // Credentials are injected INTO a sandbox, so this call has to agree with
     // the cloud-sandbox and skills runtimes about which one. A token without the
