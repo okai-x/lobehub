@@ -14,6 +14,7 @@ import { EnvHttpProxyAgent, setGlobalDispatcher } from 'undici';
 
 import { appEnv } from '@/envs/app';
 import { authEnv } from '@/envs/auth';
+import { createCookieCacheVersionResolver } from '@/libs/better-auth/cookie-cache-version';
 import {
   getChangeEmailVerificationTemplate,
   getMagicLinkEmailTemplate,
@@ -229,7 +230,13 @@ export function defineConfig(customOptions: CustomBetterAuthOptions) {
     onAPIError: {
       errorURL: '/auth-error',
     },
-    session: sessionOptions,
+    session: {
+      ...sessionOptions,
+      cookieCache: {
+        ...sessionOptions.cookieCache,
+        version: createCookieCacheVersionResolver({ db: serverDB, secondaryStorage }),
+      },
+    },
     database: drizzleAdapter(serverDB, {
       provider: 'pg',
       // Joined account/session queries need the complete relation schema.

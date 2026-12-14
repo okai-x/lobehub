@@ -36,7 +36,7 @@ vi.mock('@/server/services/heterogeneousAgent/callerToken', () => ({
   },
 }));
 
-const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+vi.spyOn(console, 'error').mockImplementation(() => undefined);
 const consoleInfoSpy = vi.spyOn(console, 'info').mockImplementation(() => undefined);
 
 vi.mock('@/utils/errorResponse', () => ({
@@ -51,8 +51,19 @@ vi.mock('@/auth', () => ({
   },
 }));
 
+const { mockAuthEnv, mockGetBanState } = vi.hoisted(() => ({
+  mockAuthEnv: { AUTH_ADMIN_EMAILS: '' as string | undefined },
+  mockGetBanState: vi.fn(),
+}));
+
 vi.mock('@/database/core/db-adaptor', () => ({
   getServerDB: vi.fn().mockResolvedValue({}),
+}));
+
+vi.mock('@/database/models/user', () => ({
+  UserModel: {
+    getBanState: mockGetBanState,
+  },
 }));
 
 vi.mock('@/libs/observability/traceparent', () => ({
@@ -74,6 +85,7 @@ vi.mock('@/libs/oidc-provider/access-control', () => ({
 
 vi.mock('@/envs/auth', () => ({
   LOBE_CHAT_OIDC_AUTH_HEADER: 'Oidc-Auth',
+  authEnv: mockAuthEnv,
 }));
 
 describe('checkAuth', () => {
@@ -83,6 +95,15 @@ describe('checkAuth', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockAuthEnv.AUTH_ADMIN_EMAILS = '';
+    mockGetBanState.mockResolvedValue({
+      banExpires: null,
+      banned: false,
+      email: 'user@pranalab.ai',
+      emailVerified: true,
+      hasFederatedAccount: false,
+      sessionActive: true,
+    });
   });
 
   afterEach(() => {
@@ -343,6 +364,80 @@ describe('checkAuth', () => {
 
       expect(authorizeCaller).not.toHaveBeenCalled();
       expect(mockHandler).toHaveBeenCalled();
+    });
+  });
+
+  describe('Better Auth session ban enforcement', () => {
+    it('rejects a banned Better Auth session without running the handler', async () => {
+      const { auth } = await import('@/auth');
+      vi.mocked(auth.api.getSession).mockResolvedValueOnce({
+        session: { id: 'sess-1' },
+        user: { id: 'banned-user' },
+      } as any);
+      mockGetBanState.mockResolvedValueOnce({
+        banExpires: null,
+        banned: true,
+        email: 'banned@pranalab.ai',
+        emailVerified: true,
+        hasFederatedAccount: false,
+      });
+
+      await checkAuth(mockHandler)(mockRequest, mockOptions);
+
+      expect(mockHandler).not.toHaveBeenCalled();
+      expect(createErrorResponse).toHaveBeenCalledWith(
+        ChatErrorType.Unauthorized,
+        expect.anything(),
+      );
+    });
+
+    it('preserves a verified/federated AUTH_ADMIN_EMAILS session even if banned', async () => {
+      mockAuthEnv.AUTH_ADMIN_EMAILS = 'founder@pranalab.ai';
+      const { auth } = await import('@/auth');
+      vi.mocked(auth.api.getSession).mockResolvedValueOnce({
+        session: { id: 'sess-2' },
+        user: { id: 'founder-user' },
+      } as any);
+      mockGetBanState.mockResolvedValueOnce({
+        banExpires: null,
+        banned: true,
+        email: 'founder@pranalab.ai',
+        emailVerified: false,
+        hasFederatedAccount: true,
+        sessionActive: true,
+      });
+      vi.mocked(mockHandler).mockResolvedValueOnce(new Response('ok'));
+
+      await checkAuth(mockHandler)(mockRequest, mockOptions);
+
+      expect(mockHandler).toHaveBeenCalledWith(
+        expect.any(Request),
+        expect.objectContaining({ userId: 'founder-user' }),
+      );
+    });
+
+    it('rejects a Better Auth session whose DB session row was deleted even after unban', async () => {
+      const { auth } = await import('@/auth');
+      vi.mocked(auth.api.getSession).mockResolvedValueOnce({
+        session: { id: 'sess-3', token: 'deleted-tok' },
+        user: { id: 'user-unbanned' },
+      } as any);
+      mockGetBanState.mockResolvedValueOnce({
+        banExpires: null,
+        banned: false,
+        email: 'bob@pranalab.ai',
+        emailVerified: true,
+        hasFederatedAccount: false,
+        sessionActive: false,
+      });
+
+      await checkAuth(mockHandler)(mockRequest, mockOptions);
+
+      expect(mockHandler).not.toHaveBeenCalled();
+      expect(createErrorResponse).toHaveBeenCalledWith(
+        ChatErrorType.Unauthorized,
+        expect.anything(),
+      );
     });
   });
 });

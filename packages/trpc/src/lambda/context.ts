@@ -11,6 +11,7 @@ import { auth } from '@/auth';
 import { canUseWorkspaceApiKeys } from '@/business/server/workspaceApiKey';
 import { getServerDB } from '@/database/core/db-adaptor';
 import { ApiKeyModel } from '@/database/models/apiKey';
+import { UserModel } from '@/database/models/user';
 import type { WorkTypeOptIn } from '@/database/models/work/registry';
 import { hasActiveWorkspaceMembership } from '@/database/models/workspace';
 import { normalizeWorkspaceId } from '@/database/utils/workspace';
@@ -22,6 +23,7 @@ import {
   type LlmRelayRequest,
   readLlmRelayRequest,
 } from '@/server/modules/AgentRuntime/llmRelay/requestScope';
+import { isImmutableAdmin } from '@/server/routers/lambda/_helpers/orgAdminAuth';
 import { isApiKeyExpired, validateApiKeyFormat } from '@/utils/apiKey';
 import { getRequestClientGeo, type RequestClientGeo } from '@/utils/requestClientGeo';
 import { getRequestClientIP } from '@/utils/requestClientIP';
@@ -40,6 +42,21 @@ interface ValidatedApiKey {
   workspaceId: string | null;
 }
 
+const isUserAccountBanned = async (
+  db: Awaited<ReturnType<typeof getServerDB>>,
+  userId: string,
+  sessionToken?: string | null,
+): Promise<boolean> => {
+  const banState = await UserModel.getBanState(db, userId, sessionToken);
+  if (!banState) return false;
+  if (banState.sessionActive === false) return true;
+  if (!banState.banned) return false;
+  if (banState.banExpires && banState.banExpires <= new Date()) return false;
+  if (isImmutableAdmin(banState)) return false;
+
+  return true;
+};
+
 const validateApiKey = async (apiKey: string): Promise<ValidatedApiKey | null> => {
   if (!validateApiKeyFormat(apiKey)) return null;
 
@@ -52,6 +69,7 @@ const validateApiKey = async (apiKey: string): Promise<ValidatedApiKey | null> =
     if (isApiKeyExpired(apiKeyRecord.expiresAt)) return null;
     // An agent inbox key works only on the REST agent inbox, never here.
     if (resolveAgentInboxAgentId(apiKeyRecord.scopes)) return null;
+    if (await isUserAccountBanned(db, apiKeyRecord.userId)) return null;
 
     const userApiKeyModel = new ApiKeyModel(
       db,
@@ -103,6 +121,11 @@ export interface AuthContext {
    * request used another auth method and scope enforcement does not apply.
    */
   apiKeyScopes?: string[] | null;
+  /**
+   * Set only when the request authenticated via an API key: the workspace the
+   * key is bound to (`null` = personal key). `undefined` for non-API-key auth.
+   */
+  apiKeyWorkspaceId?: string | null;
   /**
    * Where the request came from, located by an edge the server verifies (`getRequestClientGeo`);
    * `undefined` when none did. Never taken from client input.
@@ -171,6 +194,7 @@ export const createContextInner = async (params?: {
   /** See {@link AuthContext.actingAgentId} — server-side callers only. */
   actingAgentId?: string | null;
   apiKeyScopes?: string[] | null;
+  apiKeyWorkspaceId?: string | null;
   authFailure?: string;
   clientGeo?: RequestClientGeo | null;
   clientMetadata?: ClientMetadata;
@@ -196,6 +220,7 @@ export const createContextInner = async (params?: {
   return {
     actingAgentId: params?.actingAgentId,
     apiKeyScopes: params?.apiKeyScopes,
+    apiKeyWorkspaceId: params?.apiKeyWorkspaceId,
     clientGeo: params?.clientGeo,
     clientMetadata: params?.clientMetadata || { type: 'unknown' },
     clientIp: params?.clientIp,
@@ -355,6 +380,7 @@ export const createLambdaContext = async (request: NextRequest): Promise<LambdaC
     return createContextInner({
       ...commonContext,
       apiKeyScopes: apiKeyAuth.scopes,
+      apiKeyWorkspaceId: apiKeyAuth.workspaceId,
       traceContext,
       userId: apiKeyAuth.userId,
       workspaceId: apiKeyAuth.workspaceId ?? undefined,
@@ -442,6 +468,17 @@ export const createLambdaContext = async (request: NextRequest): Promise<LambdaC
     });
 
     if (session && session?.user?.id) {
+      const sessionToken = (session.session as { token?: string | null } | undefined)?.token;
+      if (await isUserAccountBanned(await getServerDB(), session.user.id, sessionToken)) {
+        log('Better Auth user is banned, rejecting request, userId: %s', session.user.id);
+        return createContextInner({
+          ...commonContext,
+          authFailure: 'user_inactive',
+          traceContext,
+          userId: null,
+        });
+      }
+
       userId = session.user.id;
       log('Better Auth authentication successful, userId: %s', userId);
     } else {

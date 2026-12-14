@@ -113,6 +113,7 @@ export class CommonActionImpl {
 
     return {
       defaultSettings,
+      isAdmin: Boolean(data.isAdmin),
       isFreePlan: data.isFreePlan,
       isIdentityResolved: true,
       isOnboard: data.isOnboard,

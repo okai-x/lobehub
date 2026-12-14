@@ -50,6 +50,7 @@ import { notTrashed } from '../utils/softDelete';
 import { hasLiveParentTopic } from '../utils/topicVisibility';
 import { AGENT_TRANSFER_PENDING_OWNER_DELETE, AgentTransferJobModel } from './agentTransferJob';
 import { releaseProjectEnvironments } from './utils/projectEnvironmentCleanup';
+import { loadFederatedIdentityMap, loadUserBanState } from './utils/verifiedIdentity';
 
 type DecryptUserKeyVaults = (
   encryptKeyVaultsStr: string | null,
@@ -187,6 +188,8 @@ export class UserModel {
         settingsSystemAgent: userSettings.systemAgent,
         settingsTTS: userSettings.tts,
         settingsTool: userSettings.tool,
+        emailVerified: users.emailVerified,
+        role: users.role,
         username: users.username,
       })
       .from(users)
@@ -224,6 +227,14 @@ export class UserModel {
       tts: state.settingsTTS || {},
     };
 
+    const federatedIdentityMap = await loadFederatedIdentityMap(this.db, [
+      {
+        email: state.email,
+        emailVerified: state.emailVerified,
+        id: this.userId,
+      },
+    ]);
+
     return {
       avatar: state.avatar || undefined,
       agentOnboarding: state.agentOnboarding || undefined,
@@ -236,6 +247,9 @@ export class UserModel {
       onboarding: state.onboarding || undefined,
       preference: state.preference as UserPreference,
       settings,
+      emailVerified: Boolean(state.emailVerified),
+      hasFederatedAccount: federatedIdentityMap.get(this.userId) ?? false,
+      role: state.role || undefined,
       userId: this.userId,
       username: state.username || undefined,
     };
@@ -1116,6 +1130,10 @@ export class UserModel {
       .limit(1);
     return row?.banned === true;
   };
+
+  /** Ban metadata plus verified identity fields (and optional session liveness) for auth boundaries. */
+  static getBanState = (db: LobeChatDatabase, userId: string, sessionToken?: string | null) =>
+    loadUserBanState(db, userId, sessionToken);
 
   /**
    * Get user info for AI generation (name and language preference)

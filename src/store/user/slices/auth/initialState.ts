@@ -8,6 +8,8 @@ export interface UserAuthState {
    * Whether user registered with email/password (credential login)
    */
   hasPasswordAccount?: boolean;
+  /** Whether the current user has organization super-admin console access. */
+  isAdmin?: boolean;
   /** Whether the current local cache identity has been authoritatively selected. */
   isIdentityResolved?: boolean;
   isLoaded?: boolean;
