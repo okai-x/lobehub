@@ -9,6 +9,7 @@ const {
   mockGetSkillDetail,
   mockGetSkillDownloadUrl,
   mockGetSkillRatingDistribution,
+  mockMarketServiceCtor,
   mockSearchSkill,
 } = vi.hoisted(() => ({
   mockGetSkillCategories: vi.fn(),
@@ -16,6 +17,7 @@ const {
   mockGetSkillDetail: vi.fn(),
   mockGetSkillDownloadUrl: vi.fn(),
   mockGetSkillRatingDistribution: vi.fn(),
+  mockMarketServiceCtor: vi.fn(),
   mockSearchSkill: vi.fn(),
 }));
 
@@ -34,7 +36,8 @@ vi.mock('@/libs/trpc/lambda/middleware', () => ({
 }));
 
 vi.mock('@/server/services/market', () => ({
-  MarketService: vi.fn(function () {
+  MarketService: vi.fn(function (options?: any) {
+    mockMarketServiceCtor(options);
     return {
       getSkillCategories: mockGetSkillCategories,
       getSkillComments: mockGetSkillComments,
@@ -46,9 +49,9 @@ vi.mock('@/server/services/market', () => ({
   }),
 }));
 
-const createCaller = async () => {
+const createCaller = async (ctxOverrides: Record<string, unknown> = {}) => {
   const { skillRouter } = await import('./skill');
-  return skillRouter.createCaller({ userId: 'user-1' } as any);
+  return skillRouter.createCaller({ userId: 'user-1', ...ctxOverrides } as any);
 };
 
 const rawDetail = {
@@ -277,4 +280,225 @@ describe('skillRouter.getSkillCategories', () => {
       if (params) expect(mockGetSkillCategories).toHaveBeenCalledWith(params);
     },
   );
+});
+
+describe('skillRouter stale token 401 recovery', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetSkillDownloadUrl.mockReturnValue('https://market.example/skills/skill-a/download');
+  });
+
+  it('evicts expired mp_token cookies and retries anonymously when upstream rejects a cookie token with 401', async () => {
+    mockGetSkillDetail
+      .mockRejectedValueOnce(new MarketAPIError(401, 'invalid_token', undefined))
+      .mockResolvedValueOnce(rawDetail);
+
+    const resHeaders = new Headers();
+    const caller = await createCaller({
+      cookieMarketAccessToken: 'expired-mp-token',
+      marketAccessToken: 'expired-mp-token',
+      marketAccessTokenSource: 'cookie',
+      resHeaders,
+    });
+
+    const result = await caller.getSkillDetail({ identifier: 'github.acme.skill-a' });
+
+    expect(result).toEqual({
+      ...rawDetail,
+      downloadUrl: 'https://market.example/skills/skill-a/download',
+    });
+    expect(mockGetSkillDetail).toHaveBeenCalledTimes(2);
+    expect(mockMarketServiceCtor).toHaveBeenNthCalledWith(1, {
+      accessToken: 'expired-mp-token',
+      userInfo: { email: 'actor@example.com', name: 'Actor', userId: 'user-1' },
+    });
+    expect(mockMarketServiceCtor).toHaveBeenNthCalledWith(2, {
+      userInfo: { email: 'actor@example.com', name: 'Actor', userId: 'user-1' },
+    });
+
+    const setCookies = resHeaders.getSetCookie();
+    expect(setCookies).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('mp_token_status='),
+        expect.stringContaining('mp_token='),
+      ]),
+    );
+    for (const cookie of setCookies) {
+      expect(cookie).toContain('Max-Age=-1');
+      expect(cookie).toContain('Path=/');
+    }
+    const tokenCookie = setCookies.find((cookie) => cookie.startsWith('mp_token='));
+    expect(tokenCookie).toContain('HttpOnly');
+  });
+
+  it('retries with healthy cookie token and does NOT clear cookies when a database OAuth token is rejected with 401', async () => {
+    mockGetSkillDetail
+      .mockRejectedValueOnce(new MarketAPIError(401, 'invalid_token', undefined))
+      .mockResolvedValueOnce(rawDetail);
+
+    const resHeaders = new Headers();
+    const caller = await createCaller({
+      cookieMarketAccessToken: 'healthy-cookie-token',
+      marketAccessToken: 'revoked-db-token',
+      marketAccessTokenSource: 'db',
+      resHeaders,
+    });
+
+    const result = await caller.getSkillDetail({ identifier: 'github.acme.skill-a' });
+
+    expect(result).toEqual({
+      ...rawDetail,
+      downloadUrl: 'https://market.example/skills/skill-a/download',
+    });
+    expect(mockGetSkillDetail).toHaveBeenCalledTimes(2);
+    expect(mockMarketServiceCtor).toHaveBeenNthCalledWith(1, {
+      accessToken: 'revoked-db-token',
+      userInfo: { email: 'actor@example.com', name: 'Actor', userId: 'user-1' },
+    });
+    expect(mockMarketServiceCtor).toHaveBeenNthCalledWith(2, {
+      accessToken: 'healthy-cookie-token',
+      userInfo: { email: 'actor@example.com', name: 'Actor', userId: 'user-1' },
+    });
+    expect(resHeaders.getSetCookie()).toHaveLength(0);
+  });
+
+  it('clears cookies and falls back to anonymous only when both database and cookie tokens fail with 401', async () => {
+    mockGetSkillDetail
+      .mockRejectedValueOnce(new MarketAPIError(401, 'invalid_token', undefined))
+      .mockRejectedValueOnce(new MarketAPIError(401, 'invalid_token', undefined))
+      .mockResolvedValueOnce(rawDetail);
+
+    const resHeaders = new Headers();
+    const caller = await createCaller({
+      cookieMarketAccessToken: 'expired-cookie-token',
+      marketAccessToken: 'revoked-db-token',
+      marketAccessTokenSource: 'db',
+      resHeaders,
+    });
+
+    const result = await caller.getSkillDetail({ identifier: 'github.acme.skill-a' });
+
+    expect(result).toEqual({
+      ...rawDetail,
+      downloadUrl: 'https://market.example/skills/skill-a/download',
+    });
+    expect(mockGetSkillDetail).toHaveBeenCalledTimes(3);
+    expect(mockMarketServiceCtor).toHaveBeenNthCalledWith(1, {
+      accessToken: 'revoked-db-token',
+      userInfo: { email: 'actor@example.com', name: 'Actor', userId: 'user-1' },
+    });
+    expect(mockMarketServiceCtor).toHaveBeenNthCalledWith(2, {
+      accessToken: 'expired-cookie-token',
+      userInfo: { email: 'actor@example.com', name: 'Actor', userId: 'user-1' },
+    });
+    expect(mockMarketServiceCtor).toHaveBeenNthCalledWith(3, {
+      userInfo: { email: 'actor@example.com', name: 'Actor', userId: 'user-1' },
+    });
+    expect(resHeaders.getSetCookie()).toHaveLength(2);
+  });
+
+  it('retries anonymously without touching cookies when a database OAuth token fails with 401 and no cookie is present', async () => {
+    mockGetSkillDetail
+      .mockRejectedValueOnce(new MarketAPIError(401, 'invalid_token', undefined))
+      .mockResolvedValueOnce(rawDetail);
+
+    const resHeaders = new Headers();
+    const caller = await createCaller({
+      marketAccessToken: 'revoked-db-token',
+      marketAccessTokenSource: 'db',
+      resHeaders,
+    });
+
+    const result = await caller.getSkillDetail({ identifier: 'github.acme.skill-a' });
+
+    expect(result).toEqual({
+      ...rawDetail,
+      downloadUrl: 'https://market.example/skills/skill-a/download',
+    });
+    expect(mockGetSkillDetail).toHaveBeenCalledTimes(2);
+    expect(mockMarketServiceCtor).toHaveBeenNthCalledWith(2, {
+      userInfo: { email: 'actor@example.com', name: 'Actor', userId: 'user-1' },
+    });
+    expect(resHeaders.getSetCookie()).toHaveLength(0);
+  });
+
+  it('surfaces the genuine 404 NOT_FOUND from the anonymous retry instead of 401 invalid_token', async () => {
+    mockGetSkillDetail
+      .mockRejectedValueOnce(new MarketAPIError(401, 'invalid_token', undefined))
+      .mockRejectedValueOnce(new MarketAPIError(404, 'Not Found', undefined));
+
+    const resHeaders = new Headers();
+    const caller = await createCaller({
+      cookieMarketAccessToken: 'expired-mp-token',
+      marketAccessToken: 'expired-mp-token',
+      marketAccessTokenSource: 'cookie',
+      resHeaders,
+    });
+
+    await expect(
+      caller.getSkillDetail({ identifier: 'nonexistent-github-skill' }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(mockGetSkillDetail).toHaveBeenCalledTimes(2);
+    expect(resHeaders.getSetCookie()).toHaveLength(2);
+  });
+
+  it('retries all public skill queries once anonymously when a stale cookie accessToken causes 401', async () => {
+    mockSearchSkill
+      .mockRejectedValueOnce(new MarketAPIError(401, 'invalid_token', undefined))
+      .mockResolvedValueOnce({
+        currentPage: 1,
+        items: [],
+        pageSize: 20,
+        totalCount: 0,
+        totalPages: 0,
+      });
+    mockGetSkillCategories
+      .mockRejectedValueOnce(new MarketAPIError(401, 'invalid_token', undefined))
+      .mockResolvedValueOnce([{ category: 'productivity-tasks', count: 1 }]);
+    mockGetSkillComments
+      .mockRejectedValueOnce(new MarketAPIError(401, 'invalid_token', undefined))
+      .mockResolvedValueOnce({
+        currentPage: 1,
+        items: [],
+        pageSize: 10,
+        totalCount: 0,
+        totalPages: 0,
+      });
+    mockGetSkillRatingDistribution
+      .mockRejectedValueOnce(new MarketAPIError(401, 'invalid_token', undefined))
+      .mockResolvedValueOnce({ 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, totalCount: 0 });
+
+    const caller = await createCaller({
+      cookieMarketAccessToken: 'expired-mp-token',
+      marketAccessToken: 'expired-mp-token',
+      marketAccessTokenSource: 'cookie',
+      resHeaders: new Headers(),
+    });
+
+    expect(await caller.getSkillList({ page: 1 })).toMatchObject({ items: [] });
+    expect(await caller.getSkillCategories()).toEqual([
+      { category: 'productivity-tasks', count: 1 },
+    ]);
+    expect(await caller.getSkillComments({ identifier: 'skill-a' })).toMatchObject({ items: [] });
+    expect(await caller.getSkillRatingDistribution({ identifier: 'skill-a' })).toMatchObject({
+      totalCount: 0,
+    });
+
+    expect(mockSearchSkill).toHaveBeenCalledTimes(2);
+    expect(mockGetSkillCategories).toHaveBeenCalledTimes(2);
+    expect(mockGetSkillComments).toHaveBeenCalledTimes(2);
+    expect(mockGetSkillRatingDistribution).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry or clear cookies on 401 when no marketAccessToken was sent', async () => {
+    mockGetSkillDetail.mockRejectedValueOnce(new MarketAPIError(401, 'invalid_token', undefined));
+    const resHeaders = new Headers();
+    const caller = await createCaller({ resHeaders });
+
+    await expect(
+      caller.getSkillDetail({ identifier: 'github.acme.skill-a' }),
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    expect(mockGetSkillDetail).toHaveBeenCalledTimes(1);
+    expect(resHeaders.getSetCookie()).toHaveLength(0);
+  });
 });

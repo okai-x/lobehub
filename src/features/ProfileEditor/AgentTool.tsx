@@ -41,6 +41,7 @@ import MarketAgentSkillPopoverContent from '@/features/ChatInput/ActionBar/Tools
 import ToolItem from '@/features/ChatInput/ActionBar/Tools/ToolItem';
 import ToolItemDetailPopover from '@/features/ChatInput/ActionBar/Tools/ToolItemDetailPopover';
 import { useConnectedCliConnectors } from '@/features/ChatInput/ActionBar/Tools/useCliConnectorItems';
+import { marketCatalogIdentifier } from '@/features/Marketplace/Skills/github/githubInstalled';
 import { useResourceAccess } from '@/features/ResourcePermission/useResourceAccess';
 import {
   getConnectedConnectorIds,
@@ -595,7 +596,7 @@ const AgentTool = memo<AgentToolProps>(
         marketAgentSkills.map((skill) => ({
           icon: (
             <MarketSkillIcon
-              identifier={skill.identifier}
+              identifier={marketCatalogIdentifier(skill) ?? skill.identifier}
               name={skill.name}
               size={SKILL_ICON_SIZE}
             />

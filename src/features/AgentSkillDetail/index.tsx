@@ -13,6 +13,10 @@ import { ArticleSkeleton } from '@/components/Skeleton';
 import SkillAvatar from '@/components/SkillAvatar';
 import { ICON_DISPLAY_SIZE } from '@/const/iconSize';
 import FileTree, { FileTreeSkeleton } from '@/features/FileTree';
+import {
+  isMarketCatalogSkill,
+  marketCatalogIdentifier,
+} from '@/features/Marketplace/Skills/github/githubInstalled';
 import { useToolStore } from '@/store/tool';
 import { densityVars } from '@/styles/densityVars';
 
@@ -126,10 +130,10 @@ const AgentSkillDetail = memo<AgentSkillDetailProps>(({ skillId }) => {
       {skillDetail && (
         <div className={styles.meta}>
           <Flexbox horizontal align={'center'} gap={12}>
-            {skillDetail.source === 'market' ? (
+            {isMarketCatalogSkill(skillDetail) ? (
               <MarketSkillIcon
                 fallback={<SkillAvatar size={40} />}
-                identifier={skillDetail.identifier}
+                identifier={marketCatalogIdentifier(skillDetail) ?? skillDetail.identifier}
                 name={skillDetail.name}
                 size={ICON_DISPLAY_SIZE.md}
               />

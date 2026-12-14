@@ -1,11 +1,12 @@
 import type { SkillListItem } from '@lobechat/types';
 
-import { githubSkillUrl } from './github/githubInstalled';
+import {
+  githubSkillUrl,
+  type InstalledSkill,
+  isMarketCatalogSkill,
+} from './github/githubInstalled';
 
-type LibrarySkill = Pick<
-  SkillListItem,
-  'description' | 'manifest' | 'name' | 'source' | 'upstream'
->;
+type LibrarySkill = InstalledSkill & Pick<SkillListItem, 'description' | 'name'>;
 
 /**
  * The user's own skills with no GitHub origin: written by hand, created through
@@ -16,7 +17,8 @@ export const customSkillsOf = <T extends LibrarySkill>(skills: T[], query = ''):
   const q = query.trim().toLowerCase();
   return skills.filter(
     (skill) =>
-      skill.source === 'user' &&
+      skill.source !== 'builtin' &&
+      !isMarketCatalogSkill(skill) &&
       !githubSkillUrl(skill) &&
       (!q || [skill.name, skill.description ?? ''].some((v) => v.toLowerCase().includes(q))),
   );

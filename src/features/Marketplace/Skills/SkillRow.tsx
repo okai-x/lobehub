@@ -22,7 +22,7 @@ import { useSkillAgentStatus } from './useSkillAgents';
 const useSkillCategory = (skill: SkillSummary) => {
   const useFetchSkillDetail = useDiscoverStore((s) => s.useFetchSkillDetail);
   const { queryKey } = useFetchSkillDetail(
-    { identifier: skill.identifier },
+    { identifier: skill.marketIdentifier ?? skill.identifier },
     { enabled: !skill.category },
   );
   const detail = useDiscoverStore(skillSelectors.skillDetail(queryKey));
@@ -35,6 +35,8 @@ export interface SkillSummary {
   category?: string;
   description?: string | null;
   identifier: string;
+  /** Canonical Market catalog slug when a legacy install's persisted `identifier` is `url.*`. */
+  marketIdentifier?: string;
   name: string;
 }
 
@@ -50,7 +52,7 @@ const SkillRow = memo<{ onOpen: () => void; showAgents?: boolean; skill: SkillSu
     const { t } = useTranslation('setting');
     const { fontSize, listIconSize } = useDensityTokens();
     const { error, install, installed, pending, uninstall } = useMarketSkillInstall(
-      skill.identifier,
+      skill.marketIdentifier ?? skill.identifier,
     );
 
     return (
