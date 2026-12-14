@@ -5,9 +5,8 @@ import debug from 'debug';
 import { AgentShareModel } from '@/database/models/agentShare';
 import type { AgentConfigWithId } from '@/server/services/agent';
 import { applyOperationInitSlots } from '@/server/services/agentRuntime/AgentRuntimeService/operationInitSlots';
-import type { MarketService } from '@/server/services/market';
 
-import { createRunFacts, type RunFacts } from '../runFacts';
+import { createRunFacts } from '../runFacts';
 import type { AgentShareGate } from '../shareGate';
 import { resolveShareAutoAgentGrants, type ShareAutoGrantAgent } from '../shareGate/autoGrants';
 import { resolveShareVisitorDeviceAccess } from '../shareGate/deviceAccess';
@@ -21,9 +20,8 @@ const log = debug('lobe-server:ai-agent-service');
 
 export type DeferredOperationInitDeps = Omit<
   OperationInitDeps,
-  'getMarketService' | 'loadHistoryMessages' | 'readFileContent' | 'throwIfExecutionAborted'
+  'loadHistoryMessages' | 'readFileContent' | 'throwIfExecutionAborted'
 > & {
-  getMarketService: (runFacts: RunFacts) => Promise<MarketService>;
   /** Parse an attachment's body within what the run may read (`shareGate`, if any). */
   readFileContent: (fileId: string, shareGate?: AgentShareGate) => Promise<string | undefined>;
 };
@@ -181,7 +179,7 @@ export const runDeferredOperationInit = async (
       disabledPluginIds: ctx.disabledPluginIds,
       plugins: ctx.agentConfig.plugins,
     },
-    async () => (await deps.getMarketService(ctx.runFacts)).listLobehubSkillProviderIds(),
+    async () => (await deps.getMarketService()).listLobehubSkillProviderIds(),
   );
 
   const effectiveResume =
@@ -218,7 +216,7 @@ export const runDeferredOperationInit = async (
     runOperationInit(
       {
         ...deps,
-        getMarketService: () => deps.getMarketService(ctx.runFacts),
+        getMarketService: deps.getMarketService,
         loadHistoryMessages,
         readFileContent: (fileId) => deps.readFileContent(fileId, ctx.shareGate),
         // A Stop during the init is settled by the step once the init returns

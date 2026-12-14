@@ -14,13 +14,15 @@ import debug from 'debug';
 
 import { AgentModel } from '@/database/models/agent';
 import { RbacModel } from '@/database/models/rbac';
-import { UserModel } from '@/database/models/user';
 import {
   emitToolOutcomeSafely,
   resolveToolOutcomeScope,
 } from '@/server/services/agentSignal/procedure';
 import { redisPolicyStateStore } from '@/server/services/agentSignal/store/adapters/redis/policyStateStore';
 import { MarketService } from '@/server/services/market';
+import { MARKET_AUTH_REQUIRED_TOOL_MESSAGE } from '@/server/services/market/authRequired';
+import { readMarketAccessToken } from '@/server/services/market/userToken';
+import { isSandboxAuthError } from '@/server/services/sandbox/errors';
 import { SkillImporter } from '@/server/services/skill/importer';
 
 import { type ServerRuntimeRegistration } from './types';
@@ -250,6 +252,9 @@ class SkillStoreServerRuntimeService implements SkillStoreRuntimeService {
     }
   };
 
+  marketAuthFailureContent = (error: Error) =>
+    isSandboxAuthError(error) ? MARKET_AUTH_REQUIRED_TOOL_MESSAGE : undefined;
+
   importFromMarket = async (identifier: string): Promise<SkillImportServiceResult> => {
     log('Importing skill from market: %s', identifier);
 
@@ -283,19 +288,12 @@ export const skillStoreRuntime: ServerRuntimeRegistration = {
     }
 
     // Fetch market access token from user settings
-    let marketAccessToken: string | undefined;
-    try {
-      const userModel = new UserModel(context.serverDB, context.userId);
-      const userSettings = await userModel.getUserSettings();
-      marketAccessToken = (userSettings?.market as any)?.accessToken;
-      log(
-        'Fetched market accessToken for user %s: %s',
-        context.userId,
-        marketAccessToken ? 'exists' : 'not found',
-      );
-    } catch (error) {
-      log('Failed to fetch market accessToken for user %s: %O', context.userId, error);
-    }
+    const marketAccessToken = await readMarketAccessToken(context.serverDB, context.userId).catch(
+      (error: unknown) => {
+        log('Failed to fetch market accessToken for user %s: %O', context.userId, error);
+        return undefined;
+      },
+    );
 
     // Importing inside a workspace writes the SHARED workspace skill catalog.
     // This server-runtime path is reached via aiAgentWriteProcedure

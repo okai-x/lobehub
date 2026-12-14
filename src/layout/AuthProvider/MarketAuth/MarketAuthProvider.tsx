@@ -1,5 +1,6 @@
 'use client';
 
+import type { MarketOIDCClientId } from '@lobechat/types';
 import { toast } from '@lobehub/ui';
 import { type ReactNode } from 'react';
 import { createContext, lazy, Suspense, use, useCallback, useEffect, useState } from 'react';
@@ -70,13 +71,16 @@ const getMarketTokensFromDB = () => {
  */
 const saveMarketTokensToDB = async (
   accessToken: string,
-  refreshToken?: string,
-  expiresAt?: number,
+  refreshToken: string | undefined,
+  expiresAt: number,
+  clientId: MarketOIDCClientId,
 ) => {
   try {
     await useUserStore.getState().setSettings({
       market: {
         accessToken,
+        // The server refreshes expired tokens too, and must present the issuing client
+        clientId,
         expiresAt,
         refreshToken,
       },
@@ -137,6 +141,7 @@ const checkNeedsProfileSetup = async (username: string): Promise<boolean> => {
  */
 export const MarketAuthProvider = ({ children, isDesktop }: MarketAuthProviderProps) => {
   const { t } = useTranslation('marketAuth');
+  const clientId: MarketOIDCClientId = isDesktop ? 'lobehub-desktop' : 'lobechat-com';
 
   const [session, setSession] = useState<MarketAuthSession | null>(null);
   const [status, setStatus] = useState<'loading' | 'authenticated' | 'unauthenticated'>('loading');
@@ -185,13 +190,13 @@ export const MarketAuthProvider = ({ children, isDesktop }: MarketAuthProviderPr
 
       const oidcConfig: OIDCConfig = {
         baseUrl,
-        clientId: isDesktop ? 'lobehub-desktop' : 'lobechat-com',
+        clientId,
         redirectUri,
         scope: 'openid profile email offline_access',
       };
       setOidcClient(new MarketOIDC(oidcConfig));
     }
-  }, [isDesktop]);
+  }, [clientId, isDesktop]);
 
   /**
    * Run a token refresh, collapsing concurrent callers onto one in-flight request.
@@ -208,8 +213,6 @@ export const MarketAuthProvider = ({ children, isDesktop }: MarketAuthProviderPr
     (refreshTokenValue: string): Promise<boolean> =>
       refreshSingleFlight(async (): Promise<boolean> => {
         try {
-          const clientId = isDesktop ? 'lobehub-desktop' : 'lobechat-com';
-
           const response = await lambdaClient.market.oidc.refreshToken.mutate({
             clientId,
             refreshToken: refreshTokenValue,
@@ -220,7 +223,12 @@ export const MarketAuthProvider = ({ children, isDesktop }: MarketAuthProviderPr
           const expiresAt = Date.now() + expiresIn * 1000;
 
           // Save new tokens to DB
-          await saveMarketTokensToDB(response.accessToken, response.refreshToken, expiresAt);
+          await saveMarketTokensToDB(
+            response.accessToken,
+            response.refreshToken,
+            expiresAt,
+            clientId,
+          );
 
           // Fetch user info with new token
           const userInfo = await fetchUserInfo(response.accessToken);
@@ -245,7 +253,7 @@ export const MarketAuthProvider = ({ children, isDesktop }: MarketAuthProviderPr
           return false;
         }
       }),
-    [isDesktop, refreshSingleFlight],
+    [clientId, refreshSingleFlight],
   );
 
   /**
@@ -428,7 +436,12 @@ export const MarketAuthProvider = ({ children, isDesktop }: MarketAuthProviderPr
       };
 
       // Store tokens to DB
-      await saveMarketTokensToDB(tokenResponse.accessToken, tokenResponse.refreshToken, expiresAt);
+      await saveMarketTokensToDB(
+        tokenResponse.accessToken,
+        tokenResponse.refreshToken,
+        expiresAt,
+        clientId,
+      );
 
       setSession(newSession);
       setStatus('authenticated');

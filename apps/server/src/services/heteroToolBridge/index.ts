@@ -17,7 +17,6 @@ import { ConnectorModel } from '@/database/models/connector';
 import { ConnectorLinkModel } from '@/database/models/connectorLink';
 import { ConnectorToolModel } from '@/database/models/connectorTool';
 import { PluginModel } from '@/database/models/plugin';
-import { UserModel } from '@/database/models/user';
 import { agentOperations, ConnectorToolPermission } from '@/database/schemas';
 import type { LobeChatDatabase } from '@/database/type';
 import { getServerFeatureFlagsStateFromRuntimeConfig } from '@/server/featureFlags';
@@ -30,6 +29,7 @@ import { ComposioService } from '@/server/services/composio';
 import { callConnectorToolById } from '@/server/services/connector/exec';
 import { createToolDispatchFilter } from '@/server/services/contextReplay/toolDispatch';
 import { MarketService } from '@/server/services/market';
+import { readMarketAccessToken } from '@/server/services/market/userToken';
 import { mcpService } from '@/server/services/mcp';
 import { isMcpAppsEnabled } from '@/server/services/mcp/featureGate';
 import { ToolExecutionService } from '@/server/services/toolExecution';
@@ -710,9 +710,8 @@ export class HeteroToolBridge {
   /** The user's connected LobeHub Skills (GitHub, …), as native discovery reads them. */
   private readLobehubSkillManifests = async (): Promise<LobeToolManifest[]> => {
     try {
-      const settings = await new UserModel(this.db, this.run.userId).getUserSettings();
       const market = new MarketService({
-        accessToken: (settings?.market as { accessToken?: string } | undefined)?.accessToken,
+        accessToken: await readMarketAccessToken(this.db, this.run.userId),
         userInfo: { userId: this.run.userId },
       });
       return await market.getLobehubSkillManifests();

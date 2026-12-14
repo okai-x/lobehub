@@ -1,9 +1,9 @@
 import type { LobeChatDatabase } from '@lobechat/database';
 
-import { UserModel } from '@/database/models/user';
 import { resolveMarketUserContext } from '@/libs/trpc/lambda/middleware';
 import { isTrustedClientEnabled } from '@/libs/trusted-client';
 import { DiscoverService } from '@/server/services/discover';
+import { readMarketAccessToken } from '@/server/services/market/userToken';
 import type { CloudMcpCaller } from '@/server/services/mcp/cloudTool';
 
 import { resolveRequestFileService } from './requestFileService';
@@ -25,8 +25,7 @@ export const resolveRequestCloudMcpCaller = async (ctx: {
   // Without trusted-client auth the market knows the user only by their own token
   let userAccessToken: string | undefined;
   if (!isTrustedClientEnabled()) {
-    const settings = await new UserModel(ctx.serverDB, ctx.userId).getUserSettings();
-    userAccessToken = (settings?.market as { accessToken?: string } | undefined)?.accessToken;
+    userAccessToken = await readMarketAccessToken(ctx.serverDB, ctx.userId);
     if (!userAccessToken) return undefined;
   }
 

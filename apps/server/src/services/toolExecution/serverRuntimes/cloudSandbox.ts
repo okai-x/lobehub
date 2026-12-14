@@ -2,9 +2,9 @@ import { CloudSandboxIdentifier, type ISandboxService } from '@lobechat/builtin-
 import { CloudSandboxExecutionRuntime } from '@lobechat/builtin-tool-cloud-sandbox/executionRuntime';
 import debug from 'debug';
 
-import { UserModel } from '@/database/models/user';
 import { resolveFeishuCliAuth } from '@/server/services/connector/feishuCli';
 import { FileService } from '@/server/services/file';
+import { readMarketAccessToken } from '@/server/services/market/userToken';
 import { createSandboxService, resolveSandboxSessionConfig } from '@/server/services/sandbox';
 import { preprocessLarkCliCommand } from '@/server/services/toolExecution/preprocessLarkCliCommand';
 import {
@@ -139,14 +139,10 @@ export const cloudSandboxRuntime: ServerRuntimeRegistration = {
     }
 
     // Read market accessToken from DB so server-side sandbox runtime can authenticate.
-    let accessToken: string | undefined;
-    try {
-      const userModel = new UserModel(context.serverDB, context.userId);
-      const settings = await userModel.getUserSettings();
-      accessToken = (settings?.market as any)?.accessToken;
-    } catch {
-      // non-fatal — MarketService will fall back to trustedClientToken
-    }
+    // Non-fatal — MarketService falls back to trustedClientToken.
+    const accessToken = await readMarketAccessToken(context.serverDB, context.userId).catch(
+      () => undefined,
+    );
 
     // The workspace this run belongs to. `context.workspaceId` is empty on the
     // dispatch and resume paths, which is most of them: a workspace agent's
