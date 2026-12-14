@@ -1,7 +1,15 @@
 import { LOBE_CHAT_CLOUD, UTM_SOURCE } from '@lobechat/business-const';
 import { isDesktop } from '@lobechat/const';
 import { Flexbox, Hotkey, Icon, Tag } from '@lobehub/ui';
-import { BrainCircuit, Cloudy, Download, HardDriveDownload, LogOut, Settings2 } from 'lucide-react';
+import {
+  BrainCircuit,
+  Cloudy,
+  Download,
+  HardDriveDownload,
+  LogOut,
+  Settings2,
+  ShieldCheck,
+} from 'lucide-react';
 import type { PropsWithChildren } from 'react';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -47,9 +55,10 @@ export const useMenu = () => {
   const hasNewVersion = useNewVersion();
   const { t } = useTranslation(['common', 'setting', 'auth']);
   const { showCloudPromotion, hideDocs } = useServerConfigStore(featureFlagsSelectors);
-  const [isLogin, isLoginWithAuth] = useUserStore((s) => [
+  const [isLogin, isLoginWithAuth, isAdmin] = useUserStore((s) => [
     authSelectors.isLogin(s),
     authSelectors.isLoginWithAuth(s),
+    authSelectors.isAdmin(s),
   ]);
   const { userPanel } = useNavLayout();
   const businessMenuItems = useBusinessMenuItems(isLogin);
@@ -72,6 +81,16 @@ export const useMenu = () => {
       // personal space's first tab); the sidebar card opens account settings.
       onClick: () => navigate('/settings'),
     },
+    ...(isAdmin
+      ? [
+          {
+            icon: <Icon icon={ShieldCheck} />,
+            key: 'admin-console',
+            label: t('adminConsole.menuLabel'),
+            onClick: () => navigate('/admin', { escape: true }),
+          },
+        ]
+      : []),
     ...(userPanel.showMemory
       ? [
           {

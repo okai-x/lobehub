@@ -1,6 +1,6 @@
 'use client';
 
-import { BotIcon, Download, HomeIcon, Settings, ShapesIcon } from 'lucide-react';
+import { BotIcon, Download, HomeIcon, Settings, ShapesIcon, ShieldCheck } from 'lucide-react';
 import type { RouteObject } from 'react-router';
 
 import {
@@ -342,6 +342,30 @@ export const mobileRoutes: RouteObject[] = [
   {
     children: [
       ...sharedMainAreaChildren,
+
+      // Organization admin console (personal-only — never mirrored under /:workspaceSlug)
+      {
+        children: [
+          {
+            element: dynamicElement(() => import('@/routes/(main)/admin'), 'Mobile > Main > Admin'),
+            handle: {
+              meta: routeMeta({
+                icon: ShieldCheck,
+                Skeleton: createSurfaceSkeleton('list'),
+                titleKey: 'common:adminConsole.title',
+              }),
+              mobileShellHeader: true,
+            },
+            index: true,
+          },
+        ],
+        element: dynamicLayout(
+          () => import('@/routes/(mobile)/_page-layout'),
+          'Mobile > Main > Admin > Layout',
+        ),
+        errorElement: <ErrorBoundary />,
+        path: 'admin',
+      },
 
       // Apps page (personal-only — never mirrored under /:workspaceSlug)
       {

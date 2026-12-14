@@ -27,6 +27,19 @@ vi.mock('@/database/models/apiKey', () => ({
   ),
 }));
 
+vi.mock('@/database/models/user', () => ({
+  UserModel: {
+    getBanState: vi.fn(async () => ({
+      banExpires: null,
+      banned: false,
+      email: 'key@example.com',
+      emailVerified: true,
+      hasFederatedAccount: false,
+      sessionActive: true,
+    })),
+  },
+}));
+
 vi.mock('@/database/models/workspace', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   hasActiveWorkspaceMembership: vi.fn(async () => true),

@@ -6,6 +6,7 @@ import { ChatErrorType } from '@lobechat/types';
 
 import { auth } from '@/auth';
 import { getServerDB } from '@/database/core/db-adaptor';
+import { UserModel } from '@/database/models/user';
 import type { LobeChatDatabase } from '@/database/type';
 import { LOBE_CHAT_OIDC_AUTH_HEADER } from '@/envs/auth';
 import { extractTraceContext, injectActiveTraceHeaders } from '@/libs/observability/traceparent';
@@ -15,6 +16,7 @@ import {
   HETERO_OPERATION_JWT_PURPOSE,
   validateHeteroOperationClaims,
 } from '@/libs/trpc/utils/internalJwt';
+import { isImmutableAdmin } from '@/server/routers/lambda/_helpers/orgAdminAuth';
 import { createErrorResponse } from '@/utils/errorResponse';
 
 type RequestOptions = { params: Promise<{ provider?: string }> };
@@ -120,6 +122,18 @@ export const checkAuth =
         });
 
         if (!session?.user?.id) {
+          throw AgentRuntimeError.createError(ChatErrorType.Unauthorized);
+        }
+
+        const sessionToken = (session.session as { token?: string | null } | undefined)?.token;
+        const banState = await UserModel.getBanState(serverDB, session.user.id, sessionToken);
+        const isRevokedSession = banState?.sessionActive === false;
+        const isActiveBan =
+          Boolean(banState?.banned) &&
+          (!banState?.banExpires || banState.banExpires > new Date()) &&
+          !isImmutableAdmin(banState!);
+
+        if (isRevokedSession || isActiveBan) {
           throw AgentRuntimeError.createError(ChatErrorType.Unauthorized);
         }
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { Download, HomeIcon, Image, Music, Settings, Video } from 'lucide-react';
+import { Download, HomeIcon, Image, Music, Settings, ShieldCheck, Video } from 'lucide-react';
 import { createElement, type ReactElement } from 'react';
 import type { RouteObject } from 'react-router';
 
@@ -332,6 +332,20 @@ export const sharedMainAreaChildren: RouteObject[] = [
 
 const createMainAreaChildrenDefinition = (options: MainAreaRouteOptions = {}): RouteObject[] => [
   ...sharedMainAreaChildren,
+
+  // Organization admin console (personal-only — never mirrored under /:workspaceSlug)
+  {
+    element: dynamicElement(() => import('@/routes/(main)/admin'), 'Desktop > Main > Admin'),
+    errorElement: <ErrorBoundary />,
+    handle: {
+      meta: routeMeta({
+        icon: ShieldCheck,
+        Skeleton: createSurfaceSkeleton('list'),
+        titleKey: 'common:adminConsole.title',
+      }),
+    },
+    path: 'admin',
+  },
 
   // Apps page (personal-only — never mirrored under /:workspaceSlug)
   {

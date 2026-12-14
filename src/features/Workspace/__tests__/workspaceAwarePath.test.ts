@@ -81,6 +81,7 @@ describe('buildWorkspaceAwarePath', () => {
   });
 
   it('skips prefix for personal-only top-level paths', () => {
+    expect(buildWorkspaceAwarePath('/admin', 'acme')).toBe('/admin');
     expect(buildWorkspaceAwarePath('/apps', 'acme')).toBe('/apps');
     expect(buildWorkspaceAwarePath('/onboarding/agent', 'acme')).toBe('/onboarding/agent');
     expect(buildWorkspaceAwarePath('/me/profile', 'acme')).toBe('/me/profile');

@@ -103,6 +103,7 @@ import { notebookRouter } from './notebook';
 import { notificationRouter } from './notification';
 import { oauthAppRouter } from './oauthApp';
 import { oauthDeviceFlowRouter } from './oauthDeviceFlow';
+import { orgAdminRouter } from './orgAdmin';
 import { pluginRouter } from './plugin';
 import { projectRouter } from './project';
 import { projectReviewRouter } from './projectReview';
@@ -223,6 +224,7 @@ export const lambdaRouter = router({
   notification: notificationRouter,
   oauthApp: oauthAppRouter,
   oauthDeviceFlow: oauthDeviceFlowRouter,
+  orgAdmin: orgAdminRouter,
   plugin: pluginRouter,
   project: projectRouter,
   projectReview: projectReviewRouter,
