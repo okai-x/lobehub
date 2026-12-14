@@ -39,6 +39,12 @@ export interface SkillStoreRuntimeService {
   importFromMarket?: (identifier: string) => Promise<SkillImportServiceResult>;
   importFromUrl: (url: string) => Promise<SkillImportServiceResult>;
   importFromZipUrl: (url: string) => Promise<SkillImportServiceResult>;
+  /**
+   * The tool result for a Market call the host recognizes as an authorization
+   * failure, returned verbatim so the model asks the user to reconnect Market
+   * instead of guessing at the cause; `undefined` for any other failure.
+   */
+  marketAuthFailureContent?: (error: Error) => string | undefined;
   onSkillImported?: () => Promise<void>;
   searchSkill?: (
     params: SkillStoreSearchServiceParams,
@@ -177,10 +183,7 @@ export class SkillStoreExecutionRuntime {
         success: true,
       };
     } catch (e) {
-      return {
-        content: `Failed to search skills: ${(e as Error).message}`,
-        success: false,
-      };
+      return this.marketFailure(e as Error, 'Failed to search skills');
     }
   }
 
@@ -215,10 +218,14 @@ export class SkillStoreExecutionRuntime {
         success: true,
       };
     } catch (e) {
-      return {
-        content: `Failed to import skill from market: ${(e as Error).message}`,
-        success: false,
-      };
+      return this.marketFailure(e as Error, 'Failed to import skill from market');
     }
+  }
+
+  private marketFailure(error: Error, summary: string): BuiltinServerRuntimeOutput {
+    return {
+      content: this.service.marketAuthFailureContent?.(error) ?? `${summary}: ${error.message}`,
+      success: false,
+    };
   }
 }

@@ -28,6 +28,7 @@ import { deviceGateway } from '@/server/services/deviceGateway';
 import { executeAuthorizedDeviceToolCall } from '@/server/services/deviceGateway/authorizedToolCall';
 import { FileService } from '@/server/services/file';
 import type { MarketService } from '@/server/services/market';
+import { readMarketAccessToken } from '@/server/services/market/userToken';
 import {
   createSandboxService,
   normalizeSandboxCommandResult,
@@ -940,11 +941,11 @@ export const skillsRuntime: ServerRuntimeRegistration = {
       throw new Error('userId is required for Skills execution');
     }
 
-    // Fetch market access token from user settings
-    const userSettings = await readSkillUserSettings(
-      new UserModel(context.serverDB, context.userId),
-    );
-    const marketAccessToken = userSettings?.market?.accessToken;
+    const [userSettings, marketAccessToken] = await Promise.all([
+      readSkillUserSettings(new UserModel(context.serverDB, context.userId)),
+      // Non-fatal — MarketService falls back to trustedClientToken.
+      readMarketAccessToken(context.serverDB, context.userId).catch(() => undefined),
+    ]);
 
     const activation = await resolveSkillActivationResources(
       { ...context, serverDB: context.serverDB, userId: context.userId },

@@ -60,7 +60,6 @@ export const requiresLibraryOptIn = (skill: SkillGateRow): boolean => !skill.own
 
 /** A failed settings read keeps previously uninstallable skills off unless this agent chose them. */
 interface SkillUserSettings {
-  market?: { accessToken?: string };
   tool?: UninstalledBuiltinToolsScope;
 }
 

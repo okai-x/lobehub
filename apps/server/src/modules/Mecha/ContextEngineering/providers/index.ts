@@ -49,6 +49,7 @@ import { AgentInboxService } from '@/server/services/agentIdentity/inbox';
 import { getUserScopedAiProviderRuntimeState } from '@/server/services/aiProviderAccess';
 import { MarketService } from '@/server/services/market';
 import { listCredentialFacts } from '@/server/services/market/listCredentialFacts';
+import { readMarketAccessToken } from '@/server/services/market/userToken';
 import { resolveSandboxSessionConfig } from '@/server/services/sandbox';
 import { toAgentContextDocuments } from '@/utils/agentDocumentContextMapping';
 
@@ -326,13 +327,8 @@ export const createServerContextFactProviders = ({
       // Read market accessToken from DB so the server-side runtime can
       // authenticate with the Market API instead of falling back to an
       // anonymous trustedClientToken (which 401s on creds endpoints).
-      let marketAccessToken: string | undefined;
-      try {
-        const settings = await new UserModel(db, userId).getUserSettings();
-        marketAccessToken = (settings?.market as any)?.accessToken;
-      } catch {
-        // non-fatal — MarketService will fall back to trustedClientToken
-      }
+      // Non-fatal — MarketService falls back to trustedClientToken.
+      const marketAccessToken = await readMarketAccessToken(db, userId).catch(() => undefined);
       const marketService = new MarketService({
         accessToken: marketAccessToken,
         userInfo: { userId },

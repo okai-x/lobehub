@@ -39,7 +39,6 @@ import { PluginModel } from '@/database/models/plugin';
 import { TaskModel } from '@/database/models/task';
 import { ThreadModel } from '@/database/models/thread';
 import { TopicModel } from '@/database/models/topic';
-import { UserModel } from '@/database/models/user';
 import { TopicRepository } from '@/database/repositories/topic';
 import { createStreamEventManager } from '@/server/modules/AgentRuntime/factory';
 import { AgentService } from '@/server/services/agent';
@@ -66,6 +65,7 @@ import type {
 import { ComposioService } from '@/server/services/composio';
 import { DocumentService } from '@/server/services/document';
 import { MarketService } from '@/server/services/market';
+import { readMarketAccessToken } from '@/server/services/market/userToken';
 import type { SteerQueueScope } from '@/server/services/redis/steerQueue';
 import { archiveToolResultIfNeeded } from '@/server/services/toolExecution/archiveToolResult';
 
@@ -91,7 +91,6 @@ import { releaseUnstartedRunSlot, type RunSlotClaim } from './pipeline/runSlot';
 import { scheduleAgentRun } from './pipeline/scheduleAgentRun';
 import { runWithTopicStart, type TopicStartDeps } from './pipeline/topicStart';
 import { bindTopicWorkingDirectory } from './pipeline/topicWorkingDirectory';
-import type { RunFacts } from './runFacts';
 import { resolveAgentSenderFromOperation } from './sourceAttribution';
 import { startQueuedFollowUp } from './steerQueue';
 import { injectQueuedFollowUp } from './steerQueue/inject';
@@ -256,7 +255,7 @@ export class AiAgentService {
       connectorModel: this.connectorModel,
       connectorToolModel: this.connectorToolModel,
       db: this.db,
-      getMarketService: (runFacts, options) => this.getMarketService(runFacts, options),
+      getMarketService: (options) => this.getMarketService(options),
       messageModel: this.messageModel,
       pluginModel: this.pluginModel,
       resolveAgentConfigOrThrow: (id) => this.resolveAgentConfigOrThrow(id),
@@ -286,20 +285,13 @@ export class AiAgentService {
     };
   }
 
-  private async getMarketService(
-    runFacts?: RunFacts,
-    options?: { sandboxStorage: SandboxStorageClaim },
-  ): Promise<MarketService> {
+  private async getMarketService(options?: {
+    sandboxStorage: SandboxStorageClaim;
+  }): Promise<MarketService> {
     if (!options && this._marketService) return this._marketService;
 
-    // The turn's fact reader already holds this row when a run is underway
-    // (`execAgent` asks it for the memory / timezone settings too); callers
-    // outside a run read it themselves.
-    // Non-fatal either way — MarketService falls back to trustedClientToken.
-    const settings = await (
-      runFacts ? runFacts.userSettings() : new UserModel(this.db, this.userId).getUserSettings()
-    ).catch(() => undefined);
-    const accessToken = (settings?.market as any)?.accessToken;
+    // Non-fatal — MarketService falls back to trustedClientToken.
+    const accessToken = await readMarketAccessToken(this.db, this.userId).catch(() => undefined);
 
     // A sandbox-workspace claim is signed into the trust token, so a service
     // carrying one is built for that run and kept out of the shared cache.
@@ -747,7 +739,7 @@ export class AiAgentService {
         connectorModel: this.connectorModel,
         connectorToolModel: this.connectorToolModel,
         db: this.db,
-        getMarketService: (runFacts) => this.getMarketService(runFacts),
+        getMarketService: () => this.getMarketService(),
         messageModel: this.messageModel,
         pluginModel: this.pluginModel,
         readFileContent: async (fileId, shareGate) =>

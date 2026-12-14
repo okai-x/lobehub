@@ -383,6 +383,12 @@ export const RedisKeys = {
      */
     linearOAuthState: (state: string): string => `linear_oauth_state:v1:${state}`,
     /**
+     * Claim held by the one server process refreshing a user's Market access token, so
+     * concurrent requests do not each replay the single-use refresh token.
+     * Full key: integrations:market_token_refresh:v1:{userId}
+     */
+    marketTokenRefresh: (userId: string): string => `market_token_refresh:v1:${userId}`,
+    /**
      * What a public post on X said when it was last read, or that it was unavailable.
      * Full key: integrations:tweet:v1:{tweetId}
      */

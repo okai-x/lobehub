@@ -36,7 +36,7 @@ import {
 import { approvedCredentialReferences } from '@/server/services/managedDeviceCredential/approval';
 import type { MarketService } from '@/server/services/market';
 
-import { createRunFacts, type RunFacts } from '../runFacts';
+import { createRunFacts } from '../runFacts';
 import { applyShareGateToAgentConfig } from '../shareGate';
 import { resolveShareAutoAgentGrants } from '../shareGate/autoGrants';
 import { assertAgentRelayHop } from '../sourceAttribution';
@@ -78,10 +78,7 @@ export interface ExecAgentTurnDeps {
   connectorModel: ConnectorModel;
   connectorToolModel: ConnectorToolModel;
   db: LobeChatDatabase;
-  getMarketService: (
-    runFacts?: RunFacts,
-    options?: { sandboxStorage: SandboxStorageClaim },
-  ) => Promise<MarketService>;
+  getMarketService: (options?: { sandboxStorage: SandboxStorageClaim }) => Promise<MarketService>;
   messageModel: MessageModel;
   pluginModel: PluginModel;
   resolveAgentConfigOrThrow: (identifier: string) => Promise<AgentConfigWithId>;
@@ -698,7 +695,7 @@ export const execAgentTurn = async (
           bindTopicWorkingDirectory: (p) =>
             bindTopicWorkingDirectory({ topicModel: deps.topicModel }, p),
           db: deps.db,
-          getMarketService: (options) => deps.getMarketService(runFacts, options),
+          getMarketService: deps.getMarketService,
           includeShareVisitor: !!runContext.shareGate || !!deps.topicModel.includesShareVisitors,
           messageModel: deps.messageModel,
           resolveDeviceWorkspaceId: deps.resolveDeviceWorkspaceId,
@@ -869,7 +866,7 @@ export const execAgentTurn = async (
             connectorModel: deps.connectorModel,
             connectorToolModel: deps.connectorToolModel,
             db: deps.db,
-            getMarketService: () => deps.getMarketService(runFacts),
+            getMarketService: () => deps.getMarketService(),
             loadHistoryMessages,
             messageModel: deps.messageModel,
             pluginModel: deps.pluginModel,

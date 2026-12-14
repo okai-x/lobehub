@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { MarketService } from '@/server/services/market';
+import { MARKET_AUTH_REQUIRED_TOOL_MESSAGE } from '@/server/services/market/authRequired';
 
 import { buildDriveDownloadCommand } from '../driveDownload';
 import { MarketSandboxProvider, redactSandboxParams } from './market';
@@ -71,7 +72,7 @@ describe('MarketSandboxProvider', () => {
     );
   });
 
-  it('keeps the previous Market sandbox callTool error mapping', async () => {
+  it('tells the model to reconnect Market on an auth failure and keeps its code', async () => {
     const marketService = createMarketService({
       error: {
         code: 'token_expired',
@@ -89,13 +90,41 @@ describe('MarketSandboxProvider', () => {
 
     expect(result).toEqual({
       error: {
-        message: 'expired',
+        message: MARKET_AUTH_REQUIRED_TOOL_MESSAGE,
         name: 'token_expired',
       },
       result: null,
       sessionExpiredAndRecreated: false,
       success: false,
     });
+  });
+
+  it('gives a thrown auth failure an auth code so the re-auth prompt still fires', async () => {
+    const marketService = {
+      getSDK: vi.fn(() => ({
+        plugins: { runBuildInTool: vi.fn().mockRejectedValue(new Error('unauthorized')) },
+      })),
+    } as unknown as MarketService;
+    const provider = new MarketSandboxProvider({ marketService, topicId: 't', userId: 'u' });
+
+    const result = await provider.callTool('runCommand', { command: 'echo ok' });
+
+    expect(result.error).toEqual({
+      message: MARKET_AUTH_REQUIRED_TOOL_MESSAGE,
+      name: 'unauthorized',
+    });
+  });
+
+  it('keeps non-auth Market sandbox errors as they are', async () => {
+    const marketService = createMarketService({
+      error: { code: 'sandbox_busy', message: 'try later' },
+      success: false,
+    });
+    const provider = new MarketSandboxProvider({ marketService, topicId: 't', userId: 'u' });
+
+    const result = await provider.callTool('runCommand', { command: 'echo ok' });
+
+    expect(result.error).toEqual({ message: 'try later', name: 'sandbox_busy' });
   });
 
   it('preserves Market sandbox export error codes for authorization handling', async () => {
@@ -120,7 +149,7 @@ describe('MarketSandboxProvider', () => {
 
     expect(result).toEqual({
       error: {
-        message: 'expired',
+        message: MARKET_AUTH_REQUIRED_TOOL_MESSAGE,
         name: 'token_expired',
       },
       success: false,
