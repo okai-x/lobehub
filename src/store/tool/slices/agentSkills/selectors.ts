@@ -1,5 +1,7 @@
 import type { LobeToolMeta } from '@lobechat/types';
 
+import { isMarketCatalogSkill } from '@/features/Marketplace/Skills/github/githubInstalled';
+
 import type { ToolStoreState } from '../../initialState';
 import {
   AGENT_SKILL_LIST_KEY,
@@ -19,10 +21,10 @@ const isAgentSkillListSynced = (s: ToolStoreState): boolean =>
   s.agentSkillListReplica?.entries[AGENT_SKILL_LIST_KEY]?.source === 'server';
 
 const getMarketAgentSkills = (s: ToolStoreState): AgentSkillListItem[] =>
-  getAgentSkills(s).filter((skill) => skill.source === 'market');
+  getAgentSkills(s).filter((skill) => isMarketCatalogSkill(skill));
 
 const getUserAgentSkills = (s: ToolStoreState): AgentSkillListItem[] =>
-  getAgentSkills(s).filter((skill) => skill.source === 'user');
+  getAgentSkills(s).filter((skill) => skill.source !== 'builtin' && !isMarketCatalogSkill(skill));
 
 const getAgentSkillByIdentifier =
   (identifier: string) =>

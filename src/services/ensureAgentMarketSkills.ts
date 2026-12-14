@@ -70,8 +70,8 @@ const getResolvedIdentifiers = (): Set<string> => {
     resolved.add(item.type === 'lobehub' ? item.provider.id : item.serverType.identifier);
   }
   if (agentSkillsSelectors.isAgentSkillListSynced(state)) {
-    for (const skill of agentSkillsSelectors.getMarketAgentSkills(state)) {
-      resolved.add(skill.identifier);
+    for (const skill of agentSkillsSelectors.getAgentSkills(state)) {
+      if (skill.source === 'market') resolved.add(skill.identifier);
     }
   }
 

@@ -6060,6 +6060,7 @@ When I am ___, I need ___
     'It may be private, or the link may be wrong. Connect GitHub, or save a personal access token (GITHUB_TOKEN) in the Vault; the repository is scanned again right after.',
   'market.skills.github.recovery.tokenDescription':
     'Read private GitHub repositories when adding skills from GitHub.',
+  'market.skills.github.rescanRepo': 'Rescan repository',
   'market.skills.github.retry': 'Try again',
   'market.skills.github.searchEmpty': 'No matching repositories on GitHub',
   'market.skills.github.searchFailed': "Couldn't search GitHub.",

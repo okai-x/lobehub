@@ -13,21 +13,34 @@ interface ContextWithServerDB {
   workspaceId?: string | null;
 }
 
-interface MarketUserContext {
+export type MarketAccessTokenSource = 'cookie' | 'db';
+
+export interface MarketUserContext {
+  cookieMarketAccessToken?: string;
   marketAccessToken?: string;
+  marketAccessTokenSource?: MarketAccessTokenSource;
   marketUserInfo?: TrustedClientUserInfo;
 }
+
+const cookieOnlyContext = (cookieMarketAccessToken?: string): MarketUserContext => ({
+  cookieMarketAccessToken,
+  marketAccessToken: cookieMarketAccessToken,
+  marketAccessTokenSource: cookieMarketAccessToken ? 'cookie' : undefined,
+  marketUserInfo: undefined,
+});
 
 export const resolveMarketUserContext = async (
   ctx: ContextWithServerDB,
 ): Promise<MarketUserContext> => {
+  const cookieMarketAccessToken = ctx.marketAccessToken;
+
   // If userId or serverDB is not available, skip fetching user info
-  if (!ctx.userId || !ctx.serverDB) return { marketUserInfo: undefined };
+  if (!ctx.userId || !ctx.serverDB) return cookieOnlyContext(cookieMarketAccessToken);
 
   try {
     const user = await UserModel.findById(ctx.serverDB, ctx.userId);
 
-    if (!user || !user.email) return { marketUserInfo: undefined };
+    if (!user || !user.email) return cookieOnlyContext(cookieMarketAccessToken);
 
     const marketUserInfo: TrustedClientUserInfo = {
       email: user.email,
@@ -40,14 +53,25 @@ export const resolveMarketUserContext = async (
 
     const marketTokenFromDB = await readMarketAccessToken(ctx.serverDB, ctx.userId);
 
+    if (marketTokenFromDB) {
+      return {
+        cookieMarketAccessToken,
+        // Prioritize database token over cookie token
+        marketAccessToken: marketTokenFromDB,
+        marketAccessTokenSource: 'db',
+        marketUserInfo,
+      };
+    }
+
     return {
-      // Prioritize database token over cookie token
-      marketAccessToken: marketTokenFromDB || ctx.marketAccessToken,
+      cookieMarketAccessToken,
+      marketAccessToken: cookieMarketAccessToken,
+      marketAccessTokenSource: cookieMarketAccessToken ? 'cookie' : undefined,
       marketUserInfo,
     };
   } catch {
     // If fetching user info fails, continue without it
-    return { marketUserInfo: undefined };
+    return cookieOnlyContext(cookieMarketAccessToken);
   }
 };
 

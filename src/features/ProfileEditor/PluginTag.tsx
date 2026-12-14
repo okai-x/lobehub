@@ -23,6 +23,10 @@ import { useTranslation } from 'react-i18next';
 import MarketSkillIcon from '@/components/MarketSkillIcon';
 import PluginAvatar from '@/components/Plugins/PluginAvatar';
 import { ICON_SIZE } from '@/const/iconSize';
+import {
+  isMarketCatalogSkill,
+  marketCatalogIdentifier,
+} from '@/features/Marketplace/Skills/github/githubInstalled';
 import { useIsDark } from '@/hooks/useIsDark';
 import { useDiscoverStore } from '@/store/discover';
 import { pluginSelectors as discoverPluginSelectors } from '@/store/discover/selectors';
@@ -205,12 +209,12 @@ const PluginTag = memo<PluginTagProps>(
 
     // Extract identifier
     const identifier = typeof pluginId === 'string' ? pluginId : pluginId?.identifier;
-    const showMarketSkillIcon = useToolStore(
-      (s) =>
-        variant === 'row' &&
-        isSkill &&
-        agentSkillsSelectors.getAgentSkillByIdentifier(identifier)(s)?.source === 'market',
-    );
+    const marketSkillIconIdentifier = useToolStore((s) => {
+      if (variant !== 'row' || !isSkill) return null;
+      const skill = agentSkillsSelectors.getAgentSkillByIdentifier(identifier)(s);
+      if (!skill || !isMarketCatalogSkill(skill)) return null;
+      return marketCatalogIdentifier(skill) ?? skill.identifier;
+    });
 
     // Agent-scoped connectors (empty unless agentId is provided).
     const agentConnectors = useToolStore(
@@ -448,11 +452,11 @@ const PluginTag = memo<PluginTagProps>(
         return <AlertCircle className={styles.warningIcon} size={ICON_SIZE.sm} />;
       }
 
-      if (showMarketSkillIcon) {
+      if (marketSkillIconIdentifier) {
         return (
           <MarketSkillIcon
             fallback={<Icon icon={SkillsIcon} size={ICON_SIZE.md} />}
-            identifier={identifier}
+            identifier={marketSkillIconIdentifier}
             name={displayTitle}
             size={ICON_SIZE.md}
           />

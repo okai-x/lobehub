@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { useToolStore } from '@/store/tool';
 import { agentSkillsSelectors } from '@/store/tool/selectors';
 
+import { openAgentSkillDetailModal } from '../openAgentSkillDetailModal';
 import { useSkillsNav } from '../useSkillsNav';
 import { githubSkillUrl } from './githubInstalled';
 import { GithubRepoRow, GithubSkillRow } from './GithubRows';
@@ -37,13 +38,24 @@ export const useInstalledGithubSkills = (query = '') => {
   }, [query, skills]);
 };
 
+/** Row actions for installed GitHub skills: primary click opens local detail, menu rescans. */
+export const useInstalledGithubSkillActions = () => {
+  const { t: tp } = useTranslation('plugin');
+  const { setGithubUrl } = useSkillsNav();
+  return {
+    openDetail: (skillId: string) =>
+      openAgentSkillDetailModal(skillId, tp('dev.title.skillDetails')),
+    rescanRepo: (url: string) => setGithubUrl(url),
+  };
+};
+
 /**
  * The installed GitHub skills as rows. Opening the group checks GitHub once for
  * newer versions; a row with one offers Update.
  */
 export const InstalledGithubSkills = memo<{ items: ReturnType<typeof useInstalledGithubSkills> }>(
   ({ items }) => {
-    const { setGithubUrl } = useSkillsNav();
+    const { openDetail, rescanRepo } = useInstalledGithubSkillActions();
     const { data: checks } = useGithubSkillUpdates(items.length > 0);
     return (
       <div {...stylex.props(styles.grid)}>
@@ -52,7 +64,8 @@ export const InstalledGithubSkills = memo<{ items: ReturnType<typeof useInstalle
             check={checks?.[skill.id]}
             key={skill.id}
             skill={skill}
-            onOpen={() => setGithubUrl(url)}
+            onOpen={() => openDetail(skill.id)}
+            onRescan={() => rescanRepo(url)}
           />
         ))}
       </div>

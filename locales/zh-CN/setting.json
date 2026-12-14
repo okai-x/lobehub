@@ -1519,6 +1519,7 @@
   "market.skills.github.recovery.connectTitle": "连接 GitHub 后才能读取这个仓库",
   "market.skills.github.recovery.desc": "仓库可能是私有的，或链接有误。连接 GitHub，或在保险库保存一个个人访问令牌（GITHUB_TOKEN），完成后会自动重新扫描。",
   "market.skills.github.recovery.tokenDescription": "从 GitHub 添加技能时，用于读取私有仓库。",
+  "market.skills.github.rescanRepo": "重新扫描仓库",
   "market.skills.github.retry": "重试",
   "market.skills.github.searchEmpty": "GitHub 上没有匹配的仓库",
   "market.skills.github.searchFailed": "搜索 GitHub 失败。",

@@ -1,7 +1,7 @@
-import { ActionIcon, confirmModal, createModal, DropdownMenu, Icon, Text } from '@lobehub/ui';
+import { ActionIcon, confirmModal, DropdownMenu, Icon, Text } from '@lobehub/ui';
 import * as stylex from '@stylexjs/stylex';
 import { MoreHorizontalIcon, Trash2Icon } from 'lucide-react';
-import { lazy, memo, Suspense, useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useToolStore } from '@/store/tool';
@@ -10,10 +10,9 @@ import type { AgentSkillListItem } from '@/store/tool/slices/agentSkills/project
 
 import { customSkillsOf } from './customSkillFilter';
 import { Row } from './github/GithubRows';
+import { openAgentSkillDetailModal } from './openAgentSkillDetailModal';
 import SkillIcon from './SkillIcon';
 import { useUninstallLibrarySkill } from './useUninstallLibrarySkill';
-
-const AgentSkillDetail = lazy(() => import('@/features/AgentSkillDetail'));
 
 const styles = stylex.create({
   grid: {
@@ -39,18 +38,7 @@ const CustomSkillRow = memo<{ skill: AgentSkillListItem }>(({ skill }) => {
   const { t: tp } = useTranslation('plugin');
   const { failed, removing, uninstall } = useUninstallLibrarySkill(skill.id);
 
-  const openDetail = () =>
-    createModal({
-      content: (
-        <Suspense fallback={<div style={{ height: '100%' }} />}>
-          <AgentSkillDetail skillId={skill.id} />
-        </Suspense>
-      ),
-      footer: null,
-      styles: { content: { height: 'calc(100dvh - 200px)', overflow: 'hidden', padding: 0 } },
-      title: tp('dev.title.skillDetails'),
-      width: 960,
-    });
+  const openDetail = () => openAgentSkillDetailModal(skill.id, tp('dev.title.skillDetails'));
 
   const confirmUninstall = () =>
     confirmModal({

@@ -1,3 +1,4 @@
+import { useLocalInstalledSkill } from '@/features/Marketplace/Skills/useLocalInstalledSkill';
 import { usePublishDynamicRouteMeta } from '@/features/RouteMeta/usePublishDynamicRouteMeta';
 import type { DynamicRouteMetaProps } from '@/spa/router/routeMeta';
 import { useDiscoverStore } from '@/store/discover';
@@ -78,9 +79,15 @@ export const ProviderDynamicMeta = ({ onResolve, params }: DynamicRouteMetaProps
 };
 
 export const SkillDynamicMeta = ({ onResolve, params }: DynamicRouteMetaProps) => {
+  const identifier = params.slug ?? '';
+  const { localSkill, pending } = useLocalInstalledSkill(identifier);
   const useFetchDetail = useDiscoverStore((s) => s.useFetchSkillDetail);
-  const { queryKey } = useFetchDetail({ identifier: params.slug ?? '', version: params.version });
-  const title = useDiscoverStore((s) => skillSelectors.skillDetail(queryKey)(s)?.name);
+  const { queryKey } = useFetchDetail(
+    { identifier, version: params.version },
+    { enabled: !localSkill && !pending },
+  );
+  const marketTitle = useDiscoverStore((s) => skillSelectors.skillDetail(queryKey)(s)?.name);
+  const title = localSkill ? localSkill.name : marketTitle;
 
   usePublishDynamicRouteMeta({ title: title || undefined }, onResolve);
 
