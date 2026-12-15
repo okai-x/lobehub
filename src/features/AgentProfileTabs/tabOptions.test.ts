@@ -275,13 +275,14 @@ describe('instruction, knowledge, engine, environment, tools and skills tabs', (
     shareSupported: false,
   };
 
-  it('leaves instruction, knowledge, tools and skills out, and adds environment, for agents that bring their own', () => {
+  it('leaves instruction, knowledge and tools out, and keeps environment and skills, for agents that bring their own', () => {
     const options = buildAgentProfileTabOptions({ ...base, heterogeneous: true });
 
     expect(options.map((option) => option.value)).toEqual([
       'profile',
       'engine',
       'environment',
+      'skills',
       'channel',
       'statistics',
     ]);
@@ -299,6 +300,7 @@ describe('instruction, knowledge, engine, environment, tools and skills tabs', (
       'instruction',
       'engine',
       'environment',
+      'skills',
       'channel',
       'statistics',
     ]);
