@@ -11,6 +11,10 @@ import {
   InboxNotProvisionedError,
   resolveAgentReference,
 } from '@/server/services/agent/resolveReference';
+import {
+  scheduleAgentsSyncByIds,
+  scheduleAgentSyncAfterConfigUpdate,
+} from '@/server/services/heteroSkillSync/schedule';
 import { assertCanEditResource } from '@/server/services/resourcePermission';
 import { isWorkspacePrimaryOwner } from '@/server/services/workspacePermission';
 
@@ -169,9 +173,18 @@ export const configRouter = router({
           path: ['agentIds'],
         }),
     )
-    .mutation(async ({ input, ctx }) =>
-      ctx.agentModel.setPluginMode(input.identifier, input.mode, input.agentIds),
-    ),
+    .mutation(async ({ input, ctx }) => {
+      const rows = await ctx.agentModel.setPluginMode(input.identifier, input.mode, input.agentIds);
+      if (rows.length > 0) {
+        scheduleAgentsSyncByIds(
+          ctx.serverDB,
+          ctx.userId,
+          rows.map((row) => row.id),
+          ctx.workspaceId ?? undefined,
+        );
+      }
+      return rows;
+    }),
   updateAgentConfig: agentProcedure
     .use(withScopedPermission('agent:update'))
     .input(
@@ -244,10 +257,29 @@ export const configRouter = router({
       }
 
       // Use AgentService to update and return the updated agent data
-      return ctx.agentService.updateAgentConfig(
+      const result = await ctx.agentService.updateAgentConfig(
         agentId,
         safeValue,
         input.replaceWorkingDirDeviceIds,
       );
+
+      const touchesDeviceSkillSync =
+        'plugins' in safeValue ||
+        (isRecord(safeValue.agencyConfig) &&
+          ('boundDeviceId' in safeValue.agencyConfig ||
+            'workingDirByDevice' in safeValue.agencyConfig ||
+            'heterogeneousProvider' in safeValue.agencyConfig));
+
+      if (touchesDeviceSkillSync) {
+        scheduleAgentSyncAfterConfigUpdate(
+          ctx.serverDB,
+          ctx.userId,
+          agentId,
+          result.agent?.agencyConfig,
+          ctx.workspaceId ?? undefined,
+        );
+      }
+
+      return result;
     }),
 });

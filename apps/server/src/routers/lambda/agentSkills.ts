@@ -7,10 +7,13 @@ import { withScopedPermission } from '@/business/server/trpc-middlewares/rbacPer
 import { wsCompatProcedure } from '@/business/server/trpc-middlewares/workspaceAuth';
 import { extractMarkdownH1Title } from '@/database/models/agentDocuments/filename';
 import { AgentSkillModel } from '@/database/models/agentSkill';
+import { AgentSkillRegistryModel } from '@/database/models/agentSkillRegistry';
 import { FileModel } from '@/database/models/file';
+import { gatewayEnv } from '@/envs/gateway';
 import { router } from '@/libs/trpc/lambda';
 import { resolveMarketUserContext, serverDatabase } from '@/libs/trpc/lambda/middleware';
 import { FileService } from '@/server/services/file';
+import { scheduleAgentsSyncForSkill } from '@/server/services/heteroSkillSync/schedule';
 import { MarketService } from '@/server/services/market';
 import {
   ensureMarketSkills,
@@ -172,6 +175,7 @@ const skillProcedure = wsCompatProcedure.use(serverDatabase).use(async (opts) =>
         githubToken,
       }),
       skillModel,
+      skillRegistryModel: new AgentSkillRegistryModel(ctx.serverDB, ctx.userId, workspaceId),
     },
   });
 });
@@ -272,7 +276,30 @@ export const agentSkillsRouter = router({
       // Missing row → keep the delete idempotent, nothing to authorize.
       if (!target) return;
       assertWorkspaceRowManageable(ctx, target.userId, 'skill');
-      return ctx.skillModel.delete(input.id);
+
+      let boundAgentIds: string[] = [];
+      if (gatewayEnv.DEVICE_GATEWAY_URL) {
+        try {
+          boundAgentIds = await ctx.skillRegistryModel.listBoundAgentIds(target.id);
+        } catch (error) {
+          console.error('[HeteroSkillSync] Failed to read skill bindings before delete', {
+            error: error instanceof Error ? error.message : String(error),
+            skillId: target.id,
+          });
+        }
+      }
+
+      const deleted = await ctx.skillModel.delete(input.id);
+      if (deleted.success) {
+        scheduleAgentsSyncForSkill(
+          ctx.serverDB,
+          ctx.userId,
+          target.identifier,
+          ctx.workspaceId ?? undefined,
+          boundAgentIds,
+        );
+      }
+      return deleted;
     }),
 
   ensureFromMarket: skillWriteProcedure
@@ -354,6 +381,13 @@ export const agentSkillsRouter = router({
           input.agentId,
           input.id,
           ctx.workspaceId ? input.visibility : 'private',
+        );
+        scheduleAgentsSyncForSkill(
+          ctx.serverDB,
+          ctx.userId,
+          skill.identifier,
+          ctx.workspaceId ?? undefined,
+          [input.agentId],
         );
         return { id: skill.id, identifier: skill.identifier, name: skill.name };
       } catch (error) {
@@ -569,13 +603,20 @@ export const agentSkillsRouter = router({
     assertWorkspaceRowManageable(ctx, target.userId, 'skill');
 
     const { id, content, manifest } = input;
-    return ctx.skillModel.update(id, {
+    const updated = await ctx.skillModel.update(id, {
       content,
       // Sync name/description from manifest to top-level fields
       description: manifest?.description,
       manifest: manifest as SkillManifest | undefined,
       name: manifest?.name,
     });
+    scheduleAgentsSyncForSkill(
+      ctx.serverDB,
+      ctx.userId,
+      updated.identifier,
+      ctx.workspaceId ?? undefined,
+    );
+    return updated;
   }),
 });
 

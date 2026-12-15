@@ -18,6 +18,7 @@ const agents = [
   { id: 'agt_b', title: 'B', type: 'agent' },
   { id: 'agt_c', title: 'C', type: 'agent' },
   { heterogeneousType: 'claude-code', id: 'agt_cc', title: 'CC', type: 'agent' },
+  { heterogeneousType: 'codex', id: 'agt_codex', title: 'Codex', type: 'agent' },
   { id: 'grp_1', title: 'G', type: 'group' },
 ];
 
@@ -67,7 +68,7 @@ describe('useSkillAgents', () => {
       { agent: agents[0], enabled: true },
       { agent: agents[1], enabled: false },
     ]);
-    expect(ids(result.current.available)).toEqual(['agt_c']);
+    expect(ids(result.current.available)).toEqual(['agt_c', 'agt_cc']);
   });
 
   it('does not query until the skill is installed', () => {
@@ -118,7 +119,7 @@ describe('useSkillAgents', () => {
       mode: 'auto',
     });
     expect(result.current.added).toEqual([]);
-    expect(ids(result.current.available)).toEqual(['agt_a', 'agt_b', 'agt_c']);
+    expect(ids(result.current.available)).toEqual(['agt_a', 'agt_b', 'agt_c', 'agt_cc']);
   });
 
   it('reads the server state back and tells the user when a write fails', async () => {

@@ -377,4 +377,18 @@ export class AgentSkillRegistryModel {
           buildWorkspaceWhere(this.ctx(), agentSkillBindings),
         ),
       );
+
+  /** Agent IDs bound to `skillId` within the caller's user/workspace scope. */
+  listBoundAgentIds = async (skillId: string): Promise<string[]> => {
+    const rows = await this.db
+      .select({ agentId: agentSkillBindings.agentId })
+      .from(agentSkillBindings)
+      .where(
+        and(
+          eq(agentSkillBindings.skillId, skillId),
+          buildWorkspaceWhere(this.ctx(), agentSkillBindings),
+        ),
+      );
+    return rows.map((row) => row.agentId);
+  };
 }

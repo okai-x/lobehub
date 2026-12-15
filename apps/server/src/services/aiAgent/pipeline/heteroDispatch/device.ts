@@ -22,6 +22,7 @@ import {
   wakeManagedDevice,
 } from '@/server/services/deviceGateway/managedDeviceWake';
 import { buildRemoteDeviceHeteroContext } from '@/server/services/heterogeneousAgent/remoteDeviceHeteroContext';
+import { syncAgentSkillsToDevice } from '@/server/services/heteroSkillSync';
 import { issueRunCredentialTicket } from '@/server/services/managedDeviceCredential/run';
 import { restoreOwnedWorktreeBeforeServerRun } from '@/server/services/worktreeCleanup';
 import { afterUnscoped } from '@/server/utils/scheduleAfterResponse';
@@ -452,6 +453,33 @@ export const dispatchToCliDevice = async (
           }),
         ),
       ]);
+
+  // Mirror enabled LobeHub skills into `<deviceCwd>/.claude/skills/` before
+  // starting Claude Code. Failures are logged and never block the run.
+  if (!authorizationError && heteroType === 'claude-code' && deviceCwd) {
+    await traceHeteroStage('device sync_skills', async () => {
+      try {
+        await syncAgentSkillsToDevice(
+          { db: deps.db, deviceGateway },
+          {
+            agentId: resolvedAgentId,
+            deviceId: dispatchDeviceId,
+            deviceWorkspaceId: dispatchWorkspaceId,
+            userId: deps.userId,
+            workingDirectory: deviceCwd,
+            workspaceId: deps.workspaceId,
+          },
+        );
+      } catch (error) {
+        console.error('[HeteroSkillSync] Pre-dispatch skill sync failed; proceeding with run', {
+          agentId: resolvedAgentId,
+          deviceId: dispatchDeviceId,
+          error: error instanceof Error ? error.message : String(error),
+          operationId,
+        });
+      }
+    });
+  }
 
   // Anything that touches the run after this instant proves it started.
   const dispatchedAt = new Date();
