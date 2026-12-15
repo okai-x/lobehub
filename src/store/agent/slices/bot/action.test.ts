@@ -24,6 +24,7 @@ import { initialBotSliceState } from './initialState';
 import {
   type BotProviderItem,
   botProvidersResource,
+  type FeishuScopeReportParams,
   platformDefinitionsResource,
 } from './projection';
 
@@ -34,6 +35,7 @@ vi.mock('@/services/agentBotProvider', () => ({
     delete: vi.fn(),
     exportByAgentId: vi.fn(),
     feishuFetchOwnerId: vi.fn(),
+    feishuScopes: vi.fn(),
     getByAgentId: vi.fn(),
     lineFetchBotInfo: vi.fn(),
     listPlatforms: vi.fn(),
@@ -253,6 +255,63 @@ describe('bot replicas', () => {
     sync.rerender();
 
     await waitFor(() => expect(useAgentStore.getState().botProvidersMap[AGENT_ID]).toBeUndefined());
+  });
+
+  describe('feishu scope report', () => {
+    const report = (missing: string[]) =>
+      ({
+        applyUrl: missing.length > 0 ? 'https://open.feishu.cn/page/scope-apply' : null,
+        missing,
+        pending: [],
+        rows: [],
+        status: 'read',
+      }) as const;
+
+    const useReport = (params: FeishuScopeReportParams | null) =>
+      renderHook(
+        (p: FeishuScopeReportParams | null) => useAgentStore((s) => s.useFetchFeishuScopeReport)(p),
+        { initialProps: params, wrapper },
+      );
+
+    it('reads a saved bot’s report under its id and saved extras', async () => {
+      vi.mocked(agentBotProviderService.feishuScopes).mockResolvedValue(report(['im:resource']));
+
+      useReport({ botId: 'bot-1', extraScopes: 'base:app:read' });
+
+      await waitFor(() =>
+        expect(useAgentStore.getState().feishuScopeReportMap['bot-1|base:app:read']).toEqual(
+          report(['im:resource']),
+        ),
+      );
+      expect(agentBotProviderService.feishuScopes).toHaveBeenCalledWith('bot-1');
+    });
+
+    it('reads nothing for a bot that is not saved yet', async () => {
+      useReport(null);
+
+      await Promise.resolve();
+      expect(agentBotProviderService.feishuScopes).not.toHaveBeenCalled();
+      expect(useAgentStore.getState().feishuScopeReportMap).toEqual({});
+    });
+
+    it('reads the app again once a save changes the extras', async () => {
+      vi.mocked(agentBotProviderService.feishuScopes).mockResolvedValue(report([]));
+      const sync = useReport({ botId: 'bot-1', extraScopes: '' });
+      await waitFor(() =>
+        expect(useAgentStore.getState().feishuScopeReportMap['bot-1|']).toBeDefined(),
+      );
+
+      vi.mocked(agentBotProviderService.feishuScopes).mockResolvedValue(report(['base:app:read']));
+      sync.rerender({ botId: 'bot-1', extraScopes: 'base:app:read' });
+
+      await waitFor(() =>
+        expect(
+          useAgentStore.getState().feishuScopeReportMap['bot-1|base:app:read']?.status === 'read' &&
+            useAgentStore.getState().feishuScopeReportMap['bot-1|base:app:read'],
+        ).toMatchObject({ missing: ['base:app:read'] }),
+      );
+      expect(agentBotProviderService.feishuScopes).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('mutations', () => {

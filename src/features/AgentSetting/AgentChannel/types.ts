@@ -1,4 +1,6 @@
 export interface PlatformSettingsFieldExtrasProps {
+  /** The saved bot's id; absent while the bot is being set up. */
+  botId?: string;
   disabled?: boolean;
   /**
    * Report that the helper wrote into the form. `form.setFieldValue` does not

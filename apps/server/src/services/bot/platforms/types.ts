@@ -642,6 +642,7 @@ export type BotCredentialErrorCode =
   | 'invalid_credentials'
   | 'message_content_intent_disabled'
   | 'missing_credentials'
+  | 'missing_scopes'
   | 'permission_denied'
   | 'rate_limited'
   | 'upstream_unavailable';
@@ -656,6 +657,11 @@ export interface ValidationError {
 export interface ValidationResult {
   errors?: ValidationError[];
   valid: boolean;
+  /**
+   * What works but will fail later, on a valid result: e.g. a Feishu app that authenticates but
+   * lacks scopes some bot features call.
+   */
+  warnings?: ValidationError[];
 }
 
 // --------------- Platform Documentation ---------------

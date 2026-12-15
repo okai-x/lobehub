@@ -108,35 +108,26 @@ LobeHub 支持两种飞书机器人连接模式：
   {
     "scopes": {
       "tenant": [
-        "aily:file:read",
-        "aily:file:write",
-        "application:application.app_message_stats.overview:readonly",
         "application:application:self_manage",
-        "application:bot.menu:write",
-        "cardkit:card:read",
-        "cardkit:card:write",
-        "contact:user.employee_id:readonly",
-        "corehr:file:download",
-        "event:ip_list",
-        "im:chat.access_event.bot_p2p_chat:read",
-        "im:chat.members:bot_access",
+        "contact:contact.base:readonly",
+        "contact:user.base:readonly",
+        "docx:document:readonly",
         "im:chat:readonly",
         "im:message",
         "im:message.group_at_msg:readonly",
         "im:message.group_msg",
         "im:message.p2p_msg:readonly",
-        "im:message:readonly",
-        "im:message:send_as_bot",
-        "im:resource"
+        "im:resource",
+        "wiki:wiki:readonly"
       ],
-      "user": [
-        "aily:file:read",
-        "aily:file:write",
-        "im:chat.access_event.bot_p2p_chat:read"
-      ]
+      "user": []
     }
   }
   ```
+
+  <Callout type={'info'}>
+    以上正是 LobeHub 调用所需的权限，飞书与 Lark 相同。连接机器人后，渠道的 **连接** 标签页会把它们与应用已有的权限逐项对照，标出缺失项，并提供预填好缺失权限的开发者后台链接。你自己的工具需要的权限（例如以机器人身份运行的 `lark-cli`）可以填在同一页的 **额外权限**，一并检查。需要审核的权限要在发布新版本后才生效。
+  </Callout>
 
   ![](/blog/assets03aba6c4b7a39ed9b1be75ecd8f335dc.webp)
 

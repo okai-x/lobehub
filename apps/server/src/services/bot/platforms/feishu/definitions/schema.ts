@@ -78,6 +78,15 @@ export const sharedSchema: FieldSchema[] = [
         type: 'string',
       },
       {
+        key: 'extraScopes',
+        default: [],
+        description: 'channel.feishu.extraScopesHint',
+        items: { key: 'item', label: '', type: 'string' },
+        label: 'channel.feishu.extraScopes',
+        placeholder: 'channel.feishu.extraScopesPlaceholder',
+        type: 'array',
+      },
+      {
         key: 'charLimit',
         default: 4000,
         description: 'channel.charLimitHint',

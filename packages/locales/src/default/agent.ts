@@ -909,6 +909,39 @@ export default {
   'channel.feishu.fetchOwnerIdFailed': 'Failed to read the app owner',
   'channel.feishu.fetchOwnerIdMissingCredentials':
     'Enter the Application ID and App Secret first — the lookup runs as your app.',
+  'channel.connectionError.missing_scopes':
+    'The app connects, but it lacks scopes some features call. The App scopes list on the Connect tab names them and links to the developer console.',
+  'channel.testWarning': 'Connection works, with warnings',
+  'channel.feishu.extraScopes': 'Extra scopes',
+  'channel.feishu.extraScopesHint':
+    'Scopes your own tools need on this app, for example lark-cli running as the bot. LobeHub never calls them; it only checks the app holds them, in the list below.',
+  'channel.feishu.extraScopesPlaceholder': 'e.g. base:app:read, calendar:calendar:readonly',
+  'channel.feishu.scopes.title': 'App scopes',
+  'channel.feishu.scopes.desc':
+    'What the app holds, against the scopes LobeHub calls with and your extra scopes. Scopes can only be added in the developer console; scopes that need review take effect after you release a new app version.',
+  'channel.feishu.scopes.column.scope': 'Scope',
+  'channel.feishu.scopes.column.source': 'Needed by',
+  'channel.feishu.scopes.column.status': 'Status',
+  'channel.feishu.scopes.column.reason': 'Used for',
+  'channel.feishu.scopes.source.lobehub': 'LobeHub',
+  'channel.feishu.scopes.source.custom': 'Extra',
+  'channel.feishu.scopes.status.granted': 'Granted',
+  'channel.feishu.scopes.status.pending': 'Not granted yet',
+  'channel.feishu.scopes.status.missing': 'Missing',
+  'channel.feishu.scopes.customReason': 'Your extra scope',
+  'channel.feishu.scopes.applyFeishu': 'Add in Feishu ({{count}})',
+  'channel.feishu.scopes.applyLark': 'Add in Lark ({{count}})',
+  'channel.feishu.scopes.refresh': 'Refresh',
+  'channel.feishu.scopes.allGranted': 'The app holds every scope listed.',
+  'channel.feishu.scopes.pendingHint':
+    '{{count}} scope(s) are added to the app but not granted yet. Release a new app version in the developer console, or ask an admin to approve it, then refresh.',
+  'channel.feishu.scopes.loadFailed': 'Could not check the app scopes',
+  'channel.feishu.scopes.unreadable.credentials':
+    'Could not sign in as the app, so its scopes were not read. Check the App ID and App Secret.',
+  'channel.feishu.scopes.unreadable.permission':
+    'The platform refused to let the app read its own scopes. Add the scope it named with the button above, then refresh.',
+  'channel.feishu.scopes.unreadable.platform':
+    'Could not read the app scopes from Feishu / Lark. Try again later.',
   'channel.imessage.bridgeTestFailedRetry':
     "Couldn't reach BlueBubbles. Check the server URL and password, then test again.",
   'channel.imessage.bridgeToggleFailedRetry':

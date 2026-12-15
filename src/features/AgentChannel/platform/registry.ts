@@ -2,6 +2,7 @@ import type { ComponentType } from 'react';
 
 import { FeishuUserIdExtras } from '@/features/AgentSetting/AgentChannel/feishu/UserIdExtras';
 
+import { FeishuScopes } from './feishu/FeishuScopes';
 import FeishuWakeNotice from './feishu/WakeNotice';
 import ImessageCredentialExtras from './imessage/CredentialExtras';
 import LineCredentialExtras from './line/CredentialExtras';
@@ -42,13 +43,16 @@ export const platformCredentialExtrasMap: Record<
  * `platformCredentialExtrasMap` renders too far from.
  *
  * Feishu and Lark share one schema but address different API domains, so both
- * ids are registered against the same component.
+ * ids are registered against the same component. The app-scope check sits under
+ * "Extra scopes", the setting it compares against.
  */
 export const platformSettingsFieldExtrasMap: Record<
   string,
   ComponentType<PlatformSettingsFieldExtrasProps>
 > = {
+  'feishu:extraScopes': FeishuScopes,
   'feishu:userId': FeishuUserIdExtras,
+  'lark:extraScopes': FeishuScopes,
   'lark:userId': FeishuUserIdExtras,
 };
 

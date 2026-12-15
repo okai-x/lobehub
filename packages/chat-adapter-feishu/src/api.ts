@@ -5,6 +5,14 @@ const BASE_URLS: Record<string, string> = {
 
 const MAX_TEXT_LENGTH = 4000;
 
+/** One scope the app declared, from `GET /application/v6/scopes`. */
+export interface LarkAppScope {
+  /** `1` granted, `2` declared but not granted yet. */
+  grantStatus: number;
+  scopeName: string;
+  scopeType: 'tenant' | 'user';
+}
+
 export class LarkApiError extends Error {
   readonly code?: number;
   readonly httpStatus: number;
@@ -292,6 +300,34 @@ export class LarkApiClient {
       if (typeof value === 'string' && value.startsWith('ou_')) return { openId: value, source };
     }
     return null;
+  }
+
+  /**
+   * The scopes this app has declared, as the tenant sees them. `grantStatus`
+   * is Lark's own enum: `1` granted, `2` not granted (declared in the console
+   * but not yet released or approved). A scope the app never declared is not
+   * listed at all. `scopeType` says which token the scope applies to; Lark
+   * omits it on older responses, which only ever listed tenant scopes.
+   *
+   * Lark documents no permission requirement for this call: any tenant token
+   * of the app may read its own scopes.
+   *
+   * @see https://open.feishu.cn/document/server-docs/application-v6/scope/list
+   */
+  async listAppScopes(): Promise<LarkAppScope[]> {
+    const data = await this.call('GET', '/application/v6/scopes', {});
+    const scopes: unknown = data.data?.scopes;
+    if (!Array.isArray(scopes)) return [];
+    return scopes.flatMap((entry): LarkAppScope[] => {
+      if (!entry || typeof entry.scope_name !== 'string') return [];
+      return [
+        {
+          grantStatus: typeof entry.grant_status === 'number' ? entry.grant_status : 0,
+          scopeName: entry.scope_name,
+          scopeType: entry.scope_type === 'user' ? 'user' : 'tenant',
+        },
+      ];
+    });
   }
 
   async getUserInfo(

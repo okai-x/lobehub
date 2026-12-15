@@ -8,6 +8,7 @@ const mockAddReaction = vi.hoisted(() => vi.fn());
 const mockRemoveReaction = vi.hoisted(() => vi.fn());
 const mockGetMessage = vi.hoisted(() => vi.fn());
 const mockGetUserInfo = vi.hoisted(() => vi.fn());
+const mockListAppScopes = vi.hoisted(() => vi.fn());
 
 vi.mock('@lobechat/chat-adapter-feishu', async (importOriginal) => ({
   // Keep the real `decodeLarkThreadId` — the messenger decodes the threadId
@@ -19,6 +20,7 @@ vi.mock('@lobechat/chat-adapter-feishu', async (importOriginal) => ({
     return {
       addReaction: mockAddReaction,
       getTenantAccessToken: mockGetTenantAccessToken,
+      listAppScopes: mockListAppScopes,
       removeReaction: mockRemoveReaction,
     };
   }),
@@ -57,6 +59,7 @@ vi.mock('./gateway', () => ({
 
 const { FeishuClientFactory, classifyLarkAuthError } = await import('./client');
 const { clearFeishuIdentityCaches } = await import('./identityDirectory');
+const { FEISHU_BOT_SCOPES } = await import('./scopes');
 
 describe('Feishu reply opening', () => {
   it.each([
@@ -833,16 +836,55 @@ describe('Feishu messenger reactions', () => {
 });
 
 describe('FeishuClientFactory.validateCredentials', () => {
-  beforeEach(() => {
+  const granted = FEISHU_BOT_SCOPES.map((item) => ({
+    grantStatus: 1,
+    scopeName: item.scope,
+    scopeType: 'tenant' as const,
+  }));
+
+  beforeEach(async () => {
     mockGetTenantAccessToken.mockReset();
+    mockListAppScopes.mockReset().mockResolvedValue(granted);
+    // Earlier suites end on `vi.restoreAllMocks()`, which strips the module factory's
+    // constructor implementation.
+    const { LarkApiClient } = await import('@lobechat/chat-adapter-feishu');
+    vi.mocked(LarkApiClient).mockImplementation(function () {
+      return {
+        getTenantAccessToken: mockGetTenantAccessToken,
+        listAppScopes: mockListAppScopes,
+      } as any;
+    });
   });
 
-  it('passes when a tenant access token can be issued', async () => {
-    mockGetTenantAccessToken.mockResolvedValueOnce('tok');
+  it('passes when a tenant access token can be issued and the app holds every scope', async () => {
+    mockGetTenantAccessToken.mockResolvedValue('tok');
 
     await expect(
       new FeishuClientFactory().validateCredentials({ appSecret: 's' }, {}, 'cli_x', 'feishu'),
-    ).resolves.toEqual({ valid: true });
+    ).resolves.toEqual({ valid: true, warnings: [] });
+  });
+
+  it('passes but warns about the scopes LobeHub and the bot owner still need', async () => {
+    mockGetTenantAccessToken.mockResolvedValue('tok');
+    mockListAppScopes.mockResolvedValue(
+      granted.filter((item) => item.scopeName !== 'contact:user.base:readonly'),
+    );
+
+    const result = await new FeishuClientFactory().validateCredentials(
+      { appSecret: 's' },
+      { extraScopes: ['base:app:read'] },
+      'cli_x',
+      'lark',
+    );
+
+    expect(result.valid).toBe(true);
+    expect(result.warnings).toEqual([
+      {
+        code: 'missing_scopes',
+        field: 'scopes',
+        message: expect.stringContaining('contact:user.base:readonly, base:app:read'),
+      },
+    ]);
   });
 
   it('surfaces the platform error instead of a bare authentication failure', async () => {

@@ -68,14 +68,18 @@ Connect a Lark custom app bot to your agent. Lark is the international version o
 ### Step 6: Add Required Permissions
 
 1. In the left sidebar, click **"Permissions & Scopes"**
-2. Add:
-   - \`im:message\` — send and receive messages
-   - \`im:message.group_at_msg:readonly\` — receive @bot mentions in groups (if needed)
-   - \`im:message:readonly\` — read chat history (needed for \`readMessages\`)
-   - \`im:message.group_msg\` — "获取群组中所有消息", read **group** chat history; required *in addition to* \`im:message:readonly\`, otherwise history reads in groups fail with \`230027 Permission denied\`. Search Permissions & Scopes by that display name — the console does not match on the code. No review is required, but the app must be re-published for it to take effect. Do NOT confuse it with \`im:message.group_msg.include_bot:read\`, which governs the receive-message event, not history reads
-   - \`docx:document:readonly\` — "View new docs", lets \`readDocument\` pull the text of docx documents (meeting minutes, specs) shared into the chat. The document must ALSO be visible to the app: sharing it into a group the bot is in is not enough — the owner adds the app as a collaborator (Share → add collaborator → search the app name), or the wiki space grants the app access
-   - \`wiki:wiki:readonly\` — only if users share \`/wiki/\` links; resolves a wiki page to the docx behind it
-   - Bitable (多维表格): \`base:app:read\`, \`base:table:read\`, \`base:field:read\`, \`base:view:read\`, \`base:record:read\`, plus \`base:record:create\` / \`base:record:update\` / \`base:record:delete\` to write. Without them reads fail with \`99991672 app_scope_not_applied\`. As with docs, each base must also be shared with the app (add it as a collaborator). The scan-to-create flow adds these automatically
+2. Add (or paste this list via **Batch Import**; it is what LobeHub calls with, and the channel's Connect tab checks the app against it after connecting):
+   - \`im:message\` — send, reply, edit, recall, read and react to messages; download message files
+   - \`im:message.p2p_msg:readonly\` — receive direct messages
+   - \`im:message.group_at_msg:readonly\` — receive @bot mentions in groups
+   - \`im:message.group_msg\` — "获取群组中所有消息", read **group** chat history (needed for \`readMessages\`; history reads in groups fail with \`230027 Permission denied\` without it) and receive group messages that do not @ the bot. Search Permissions & Scopes by that display name — the console does not match on the code. Do NOT confuse it with \`im:message.group_msg.include_bot:read\`
+   - \`im:resource\` — upload images and files the bot sends
+   - \`im:chat:readonly\` — read chat info and the member list
+   - \`contact:contact.base:readonly\` and \`contact:user.base:readonly\` — resolve sender names
+   - \`application:application:self_manage\` — find the app owner's Open ID for the channel form
+   - \`docx:document:readonly\` — "View new docs", lets \`readDocument\` pull the text of docx documents shared into the chat. The document must ALSO be visible to the app: the owner adds the app as a collaborator (Share → add collaborator → search the app name), or the wiki space grants the app access
+   - \`wiki:wiki:readonly\` — resolves a \`/wiki/\` link to the docx behind it
+3. Scopes for your own tools that act as the bot (for example Bitable \`base:*\` scopes for \`lark-cli\`) are not needed by LobeHub: add them in the app, and list them under **Extra scopes** on the channel's Connect tab so the check covers them. Scopes that need review take effect only after a new app version is released
 
 ### Step 7: Publish the App
 

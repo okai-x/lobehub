@@ -116,6 +116,11 @@ class AgentBotProviderService {
     return lambdaClient.agentBotProvider.feishuFetchOwnerId.mutate(params);
   };
 
+  /** A saved Feishu / Lark bot's app scopes, checked against what LobeHub and its owner need. */
+  feishuScopes = async (id: string) => {
+    return lambdaClient.agentBotProvider.feishuScopes.query({ id });
+  };
+
   wechatGetQrCode = async () => {
     return lambdaClient.agentBotProvider.wechatGetQrCode.mutate();
   };
