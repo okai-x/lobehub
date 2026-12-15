@@ -45,6 +45,7 @@ import { fetchFeishuConversationContext } from './conversationContext';
 import { FeishuWSConnection } from './gateway';
 import { resolveFeishuSenderAuthor } from './identityDirectory';
 import { readReactionIds, writeReactionIds } from './reactionTracker';
+import { parseExtraScopes, readFeishuScopes, scopeWarnings } from './scopes';
 import { sendFeishuAttachments } from './sendAttachments';
 
 const log = debug('bot-platform:feishu:client');
@@ -902,7 +903,7 @@ export class FeishuClientFactory extends ClientFactory {
 
   async validateCredentials(
     credentials: Record<string, string>,
-    _settings?: Record<string, unknown>,
+    settings?: Record<string, unknown>,
     applicationId?: string,
     platform?: string,
   ): Promise<ValidationResult> {
@@ -923,11 +924,10 @@ export class FeishuClientFactory extends ClientFactory {
 
     if (errors.length > 0) return { errors, valid: false };
 
+    const domain = resolveDomain(platform || 'feishu');
     try {
-      const domain = resolveDomain(platform || 'feishu');
       const api = new LarkApiClient(applicationId!, credentials.appSecret, domain);
       await api.getTenantAccessToken();
-      return { valid: true };
     } catch (error) {
       // Keep the platform's own reason (e.g. `Lark auth error: 10003 ...` or
       // an HTTP status): a bare "failed to authenticate" cannot tell a wrong
@@ -947,5 +947,15 @@ export class FeishuClientFactory extends ClientFactory {
         valid: false,
       };
     }
+
+    // The app authenticates; what it may call is checked next, so a test reports the scopes a
+    // feature will later fail on instead of passing on a token alone.
+    const report = await readFeishuScopes({
+      appId: applicationId!,
+      appSecret: credentials.appSecret,
+      brand: domain,
+      extraScopes: parseExtraScopes(settings?.extraScopes),
+    });
+    return { valid: true, warnings: scopeWarnings(report) };
   }
 }

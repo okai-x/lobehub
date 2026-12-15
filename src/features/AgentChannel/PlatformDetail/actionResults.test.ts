@@ -9,6 +9,23 @@ const RAW_MESSAGE = 'credentials: Failed to authenticate with Feishu API: Lark a
 describe('toTestResult', () => {
   it('maps a passing check to a success banner', () => {
     expect(toTestResult({ valid: true }, hintForCode)).toEqual({ type: 'success' });
+    expect(toTestResult({ valid: true, warnings: [] }, hintForCode)).toEqual({ type: 'success' });
+  });
+
+  it('maps a passing check with warnings to a warning banner that names them', () => {
+    expect(
+      toTestResult(
+        {
+          valid: true,
+          warnings: [{ code: 'missing_scopes', message: 'missing scopes: im:resource' }],
+        },
+        hintForCode,
+      ),
+    ).toEqual({
+      errorDetail: 'missing scopes: im:resource',
+      hint: 'hint:missing_scopes',
+      type: 'warning',
+    });
   });
 
   it('explains a recognized failure with a hint and keeps the raw message', () => {

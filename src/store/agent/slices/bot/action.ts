@@ -5,6 +5,7 @@ import {
   type ReplicaLens,
   type ReplicaSyncResult,
 } from '@/libs/replica';
+import type { FeishuScopeReport } from '@/server/services/bot/platforms/feishu/scopes';
 import type { SerializedPlatformDefinition } from '@/server/services/bot/platforms/types';
 import { agentBotProviderService } from '@/services/agentBotProvider';
 import { type StoreSetter } from '@/store/types';
@@ -14,6 +15,8 @@ import { type AgentStore } from '../../store';
 import {
   type BotProviderItem,
   botProvidersResource,
+  type FeishuScopeReportParams,
+  feishuScopeReportResource,
   PLATFORM_DEFINITIONS_KEY,
   platformDefinitionsResource,
   withoutBotProviderSecrets,
@@ -52,6 +55,7 @@ export const createBotSlice = (set: Setter, get: () => AgentStore, _api?: unknow
   new BotSliceActionImpl(set, get, _api);
 
 export class BotSliceActionImpl {
+  readonly #feishuScopeReports;
   readonly #get: () => AgentStore;
   readonly #platformDefinitions;
   readonly #providers;
@@ -81,6 +85,15 @@ export class BotSliceActionImpl {
       set,
       stateKey: 'botPlatformDefinitionsReplica',
       view: platformDefinitionsLens,
+    });
+
+    this.#feishuScopeReports = createReplicaSlice(feishuScopeReportResource, {
+      actionPrefix: 'feishuScopeReports',
+      fetcher: ({ botId }) => agentBotProviderService.feishuScopes(botId),
+      get,
+      set,
+      stateKey: 'feishuScopeReportReplica',
+      view: recordLens<AgentStore, FeishuScopeReport>('feishuScopeReportMap'),
     });
   }
 
@@ -222,6 +235,14 @@ export class BotSliceActionImpl {
       mutate: () => sync.revalidate(),
     };
   };
+
+  /**
+   * Fetch orchestration only; read the report through
+   * `feishuScopeReportMap[feishuScopeReportKey(params)]`. `null` (a bot not saved yet) reads
+   * nothing.
+   */
+  useFetchFeishuScopeReport = (params: FeishuScopeReportParams | null): ReplicaSyncResult =>
+    this.#feishuScopeReports.useSync(params, { revalidateOnFocus: false });
 
   /** Fetch orchestration only; read the catalog through `botPlatformDefinitions`. */
   useFetchPlatformDefinitions = (): BotSyncResult => {

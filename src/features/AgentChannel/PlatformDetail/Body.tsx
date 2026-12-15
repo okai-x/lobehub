@@ -236,6 +236,7 @@ const Body = memo<BodyProps>(
 
       return (
         <FieldExtras
+          botId={currentConfig?.id}
           disabled={disabled || featureLocked}
           platformId={platformDef.id}
           savedValue={currentConfig?.settings?.[field.key]}
@@ -393,15 +394,7 @@ const Body = memo<BodyProps>(
               title={t('channel.group.connection')}
               variant={'filled'}
             >
-              {connectGroup.fields.map((field, index) => (
-                <SchemaField
-                  disabled={disabled}
-                  divider={index !== 0}
-                  field={field}
-                  key={field.key}
-                  parentKey="settings"
-                />
-              ))}
+              {renderSettingsFields(connectGroup.fields)}
             </Form.Group>
           )}
         </Panel>

@@ -194,7 +194,7 @@ export interface TestResult {
   /** Readable, localized explanation of what went wrong and what to check. */
   hint?: string;
   title?: string;
-  type: 'error' | 'info' | 'success';
+  type: 'error' | 'info' | 'success' | 'warning';
 }
 
 interface PlatformDetailProps {

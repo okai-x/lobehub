@@ -1,6 +1,7 @@
 import { BOT_CREDENTIAL_MASK, isMaskedBotCredential } from '@lobechat/const';
 
 import { defineReplica } from '@/libs/replica';
+import type { FeishuScopeReport } from '@/server/services/bot/platforms/feishu/scopes';
 import type { SerializedPlatformDefinition } from '@/server/services/bot/platforms/types';
 
 /**
@@ -84,5 +85,30 @@ export const platformDefinitionsResource = defineReplica<
   key: () => PLATFORM_DEFINITIONS_KEY,
   name: 'botPlatformDefinitions',
   storage: 'indexedDB',
+  version: 1,
+});
+
+/**
+ * A saved Feishu / Lark bot, and the extra scopes saved on it (comma-joined). The server reads
+ * the extras from what is saved; they are part of the params so a save that changes them reads
+ * the app again.
+ */
+export interface FeishuScopeReportParams {
+  botId: string;
+  extraScopes: string;
+}
+
+export const feishuScopeReportKey = ({ botId, extraScopes }: FeishuScopeReportParams) =>
+  `${botId}|${extraScopes}`;
+
+/**
+ * The app's scopes checked against what LobeHub and the bot's owner need. A live read of the
+ * platform that goes stale as soon as someone edits the app in its console, so it stays in
+ * memory and is read again on each visit.
+ */
+export const feishuScopeReportResource = defineReplica<FeishuScopeReportParams, FeishuScopeReport>({
+  key: feishuScopeReportKey,
+  name: 'botFeishuScopeReports',
+  storage: 'memory',
   version: 1,
 });

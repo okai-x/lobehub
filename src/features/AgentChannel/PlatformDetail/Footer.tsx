@@ -207,7 +207,7 @@ export const FooterNotices = memo<FooterNoticesProps>(
             style={NOTICE_STYLE}
             type={testResult.type}
             description={
-              testResult.type === 'error' ? (
+              testResult.type === 'error' || testResult.type === 'warning' ? (
                 <ResultDetail
                   detail={testResult.errorDetail}
                   hint={testResult.hint || t('channel.testFailedHint')}
@@ -215,7 +215,12 @@ export const FooterNotices = memo<FooterNoticesProps>(
               ) : undefined
             }
             title={
-              testResult.type === 'success' ? t('channel.testSuccess') : t('channel.testFailed')
+              {
+                error: t('channel.testFailed'),
+                info: t('channel.testFailed'),
+                success: t('channel.testSuccess'),
+                warning: t('channel.testWarning'),
+              }[testResult.type]
             }
           />
         )}

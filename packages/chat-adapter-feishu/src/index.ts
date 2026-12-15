@@ -6,7 +6,13 @@ export {
   extractMediaMetadata,
   LarkAdapter,
 } from './adapter';
-export { isLarkRosterPermissionError, LarkApiClient, LarkApiError, larkErrorCode } from './api';
+export {
+  isLarkRosterPermissionError,
+  LarkApiClient,
+  LarkApiError,
+  type LarkAppScope,
+  larkErrorCode,
+} from './api';
 export { decryptLarkEvent } from './crypto';
 export {
   extractLarkDocLinks,
