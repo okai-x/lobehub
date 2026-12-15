@@ -5,6 +5,7 @@ import { AgentOperationModel } from '@/database/models/agentOperation';
 import { CLAUDE_CODE_TOKEN_CRED_KEY } from '@/helpers/claudeCodeTokenCred';
 import { signUserJWT } from '@/libs/trpc/utils/internalJwt';
 import { spawnHeteroSandbox } from '@/server/services/heterogeneousAgent/sandboxRunner';
+import { isSandboxAuthError } from '@/server/services/sandbox/errors';
 
 import {
   getHeterogeneousAgentTitle,
@@ -192,6 +193,7 @@ export const spawnInCloudSandbox = async (
 
     const detail = err instanceof Error ? err.message : String(err);
     const missingCredential = readMissingCredential(heteroType, detail);
+    const sandboxAuthMissing = err instanceof Error && isSandboxAuthError(err);
     await finalizeHeteroDispatchError(deps, {
       agentId: resolvedAgentId,
       assistantMessageId,
@@ -200,6 +202,7 @@ export const spawnInCloudSandbox = async (
         agentType: heteroType,
         ...(deviceAccessDenied && { deviceAccessDenied }),
         ...(missingCredential && { missingCredential }),
+        ...(sandboxAuthMissing && { sandboxAuthMissing }),
         stage: 'sandbox_spawn',
       },
       message: 'Hetero sandbox spawn failed',

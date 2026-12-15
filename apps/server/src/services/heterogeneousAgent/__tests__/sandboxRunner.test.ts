@@ -209,4 +209,27 @@ describe('spawnHeteroSandbox', () => {
     expect(command).not.toContain('CLAUDE_CODE_ENTRYPOINT');
     expect(command).not.toContain('CLAUDE_CODE_DISABLE_TERMINAL_TITLE');
   });
+
+  it('keeps the sandbox error code on a failed spawn, so auth failures stay recognizable', async () => {
+    mockCallTool.mockResolvedValueOnce({
+      error: { message: 'LobeHub Market authorization is missing', name: 'unauthorized' },
+      success: false,
+    });
+
+    await expect(
+      spawnHeteroSandbox({
+        agentType: 'claude-code',
+        assistantMessageId: 'msg-1',
+        jwt: 'jwt',
+        marketService: {} as any,
+        operationId: 'op-1',
+        prompt: 'hi',
+        topicId: 'topic-1',
+        userId: 'user-1',
+      }),
+    ).rejects.toMatchObject({
+      message: 'LobeHub Market authorization is missing',
+      name: 'unauthorized',
+    });
+  });
 });

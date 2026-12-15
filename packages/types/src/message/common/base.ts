@@ -53,6 +53,8 @@ export interface ChatErrorDispatchContext {
   deviceAccessDenied?: boolean;
   /** Environment-variable name of a credential the sandbox reported missing — never its value. */
   missingCredential?: string;
+  /** The sandbox's LobeHub Market authorization is missing or expired: retrying cannot help. */
+  sandboxAuthMissing?: boolean;
   stage: 'sandbox_spawn';
 }
 
