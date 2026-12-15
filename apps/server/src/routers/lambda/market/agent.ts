@@ -18,7 +18,9 @@ import type {
 
 import {
   fetchMarketAccount,
-  fetchMarketJson,
+  fetchMarketCatalogJson,
+  fetchMarketUserJson,
+  marketPathSegment,
   type MarketRequestContext,
 } from './marketAccessToken';
 
@@ -77,9 +79,9 @@ const forkOneAgent = async (
   ctx: MarketRequestContext,
 ): Promise<AgentForkBatchResult> => {
   try {
-    const data = await fetchMarketJson<AgentForkResponse>(
+    const data = await fetchMarketUserJson<AgentForkResponse>(
       ctx,
-      `${getMarketServerBaseUrl()}/api/v1/agents/${item.sourceIdentifier}/fork`,
+      `${getMarketServerBaseUrl()}/api/v1/agents/${marketPathSegment(item.sourceIdentifier)}/fork`,
       'Failed to fork agent',
       {
         body: {
@@ -388,7 +390,7 @@ export const agentRouter = router({
       url.searchParams.set('locale', normalizeLocale(input.locale));
 
       try {
-        return await fetchMarketJson<Record<string, unknown[]>>(
+        return await fetchMarketCatalogJson<Record<string, unknown[]>>(
           ctx,
           url,
           'Failed to get onboarding full',
@@ -413,9 +415,9 @@ export const agentRouter = router({
       log('getAgentForkSource input: %O', input);
 
       try {
-        return await fetchMarketJson<AgentForkSourceResponse>(
+        return await fetchMarketCatalogJson<AgentForkSourceResponse>(
           ctx,
-          `${getMarketServerBaseUrl()}/api/v1/agents/${input.identifier}/fork-source`,
+          `${getMarketServerBaseUrl()}/api/v1/agents/${marketPathSegment(input.identifier)}/fork-source`,
           'Failed to get agent fork source',
         );
       } catch (error) {
@@ -438,9 +440,9 @@ export const agentRouter = router({
       log('getAgentForks input: %O', input);
 
       try {
-        return await fetchMarketJson<AgentForksResponse>(
+        return await fetchMarketCatalogJson<AgentForksResponse>(
           ctx,
-          `${getMarketServerBaseUrl()}/api/v1/agents/${input.identifier}/forks`,
+          `${getMarketServerBaseUrl()}/api/v1/agents/${marketPathSegment(input.identifier)}/forks`,
           'Failed to get agent forks',
         );
       } catch (error) {

@@ -2,7 +2,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { generateTrustedClientToken } from '@/libs/trusted-client';
-import { readMarketAccessToken } from '@/server/services/market/userToken';
 
 import { agentRouter } from './agent';
 
@@ -65,10 +64,6 @@ vi.mock('@/libs/trusted-client', () => ({
   }),
 }));
 
-vi.mock('@/server/services/market/userToken', () => ({
-  readMarketAccessToken: vi.fn(async () => undefined),
-}));
-
 describe('agentRouter.publishOrCreate', () => {
   let fetchSpy: ReturnType<typeof vi.spyOn>;
 
@@ -129,7 +124,6 @@ describe('agentRouter.getOnboardingFull Market credentials', () => {
   });
 
   it('sends the browser mp_token cookie as bearer when the database has no Market token', async () => {
-    vi.mocked(readMarketAccessToken).mockResolvedValue(undefined);
     const caller = agentRouter.createCaller({
       cookieMarketAccessToken: 'cookie-token',
       marketAccessToken: 'cookie-token',
@@ -146,7 +140,6 @@ describe('agentRouter.getOnboardingFull Market credentials', () => {
   });
 
   it('retries with the cookie token when Market rejects the database token with 401', async () => {
-    vi.mocked(readMarketAccessToken).mockResolvedValue('revoked-db-token');
     fetchSpy.mockImplementationOnce(
       async () => new Response('Missing bearer token', { status: 401, statusText: 'Unauthorized' }),
     );
@@ -171,7 +164,6 @@ describe('agentRouter.getOnboardingFull Market credentials', () => {
 
   it('keeps the trusted-client token and sends no bearer when a trusted client is configured', async () => {
     vi.mocked(generateTrustedClientToken).mockReturnValue('trust-token');
-    vi.mocked(readMarketAccessToken).mockResolvedValue('db-token');
     const caller = agentRouter.createCaller({
       cookieMarketAccessToken: 'cookie-token',
       marketAccessToken: 'db-token',
@@ -185,5 +177,34 @@ describe('agentRouter.getOnboardingFull Market credentials', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(requestHeaders(0)['x-lobe-trust-token']).toBe('trust-token');
     expect(requestHeaders(0).Authorization).toBeUndefined();
+  });
+});
+
+describe('agentRouter Market path segments', () => {
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(generateTrustedClientToken).mockReturnValue('trust-token');
+    fetchSpy = vi.spyOn(globalThis, 'fetch' as never);
+    fetchSpy.mockImplementation(async () => new Response(JSON.stringify({ source: null })));
+  });
+
+  it('keeps a `../` identifier inside its own path segment', async () => {
+    const caller = agentRouter.createCaller({ serverDB: {}, userId: 'user-1' } as any);
+
+    await caller.getAgentForkSource({ identifier: '../../admin/users#' });
+
+    const [url] = fetchSpy.mock.calls[0] as [string];
+    expect(new URL(url).pathname).toBe('/api/v1/agents/..%2F..%2Fadmin%2Fusers%23/fork-source');
+  });
+
+  it('rejects a bare dot-segment identifier without calling Market', async () => {
+    const caller = agentRouter.createCaller({ serverDB: {}, userId: 'user-1' } as any);
+
+    await expect(caller.getAgentForks({ identifier: '..' })).rejects.toThrow(
+      'Invalid Market identifier',
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

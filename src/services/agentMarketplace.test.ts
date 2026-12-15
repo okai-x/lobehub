@@ -6,6 +6,11 @@ import { fetchOnboardingAgentTemplates, normalizeAgentTemplate } from './agentMa
 
 const mocks = vi.hoisted(() => ({
   getOnboardingFull: vi.fn(),
+  safeInjectMPToken: vi.fn(),
+}));
+
+vi.mock('@/services/discover', () => ({
+  discoverService: { safeInjectMPToken: mocks.safeInjectMPToken },
 }));
 
 vi.mock('i18next', () => ({
@@ -30,6 +35,22 @@ vi.mock('@/libs/trpc/client', () => ({
 describe('fetchOnboardingAgentTemplates', () => {
   beforeEach(() => {
     mocks.getOnboardingFull.mockReset();
+    mocks.safeInjectMPToken.mockReset();
+  });
+
+  it('injects the Market M2M token before querying the onboarding catalog', async () => {
+    const callOrder: string[] = [];
+    mocks.safeInjectMPToken.mockImplementation(async () => {
+      callOrder.push('inject');
+    });
+    mocks.getOnboardingFull.mockImplementation(async () => {
+      callOrder.push('getOnboardingFull');
+      return {};
+    });
+
+    await fetchOnboardingAgentTemplates();
+
+    expect(callOrder).toEqual(['inject', 'getOnboardingFull']);
   });
 
   it('requests onboarding marketplace templates with the normalized current locale', async () => {

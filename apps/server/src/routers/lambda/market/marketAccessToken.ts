@@ -1,4 +1,5 @@
 import { MarketAPIError } from '@lobehub/market-sdk';
+import { TRPCError } from '@trpc/server';
 import { serialize } from 'cookie';
 import debug from 'debug';
 
@@ -9,8 +10,13 @@ import { getMarketPublicBaseUrl } from '@/server/services/market/baseUrl';
 const log = debug('lambda-router:market:access-token');
 
 /**
- * Market credentials resolved by the `marketUserInfo` middleware: the refreshed
- * database OAuth token wins, the browser `mp_token` cookie is the fallback.
+ * Market credentials resolved by the `marketUserInfo` middleware.
+ *
+ * Two kinds of bearer reach here and they are not interchangeable:
+ * - `marketAccessTokenSource: 'db'` — the user's Market OAuth token from `user_settings.market`;
+ * - `marketAccessTokenSource: 'cookie'` / `cookieMarketAccessToken` — the browser `mp_token`,
+ *   an anonymous M2M (client_credentials) token from `market.registerM2MToken`. It carries no
+ *   user identity and is only good for catalog reads.
  */
 export interface MarketRequestContext extends MarketUserContext {
   resHeaders?: Headers;
@@ -19,7 +25,7 @@ export interface MarketRequestContext extends MarketUserContext {
 const isMarketUnauthorized = (error: unknown): boolean =>
   error instanceof MarketAPIError && error.status === 401;
 
-export const clearExpiredMarketCookies = (resHeaders?: Headers): void => {
+const clearExpiredMarketCookies = (resHeaders?: Headers): void => {
   resHeaders?.append('Set-Cookie', serialize('mp_token_status', '', { maxAge: -1, path: '/' }));
   resHeaders?.append(
     'Set-Cookie',
@@ -28,8 +34,8 @@ export const clearExpiredMarketCookies = (resHeaders?: Headers): void => {
 };
 
 /**
- * Run a Market call with the resolved access token and recover from a Market 401:
- * - database token rejected → retry once with a different browser cookie token,
+ * Catalog reads only. Run a Market call with the resolved access token and recover from a 401:
+ * - database token rejected → retry once with a different browser M2M cookie token,
  *   then anonymously (clearing the cookies only when the cookie token was rejected too);
  * - cookie token rejected → clear the stale cookies and retry anonymously.
  */
@@ -73,6 +79,18 @@ export const withMarketAccessTokenFallback = async <T>(
   }
 };
 
+/**
+ * One Market URL path segment from user input. `encodeURIComponent` keeps `/`, `?` and `#`
+ * inside the segment; `.` and `..` (also as `%2e`) would still be resolved as dot-segments
+ * by the URL parser, so they are rejected.
+ */
+export const marketPathSegment = (value: string): string => {
+  if (value === '.' || value === '..') {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: `Invalid Market identifier: ${value}` });
+  }
+  return encodeURIComponent(value);
+};
+
 export interface MarketRequestInit {
   body?: unknown;
   headers?: Record<string, string>;
@@ -104,34 +122,52 @@ const requestMarketJson = async <T>(
   return (await response.json()) as T;
 };
 
+const trustedClientHeaders = (ctx: MarketRequestContext): Record<string, string> | undefined => {
+  const trustedClientToken = ctx.marketUserInfo && generateTrustedClientToken(ctx.marketUserInfo);
+  return trustedClientToken ? { 'x-lobe-trust-token': trustedClientToken } : undefined;
+};
+
+const bearerHeaders = (accessToken: string | undefined): Record<string, string> =>
+  accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+
 /**
- * Call a Market REST endpoint as the current user. A trusted-client token wins
- * when configured; otherwise the resolved access token is sent as a bearer with
- * the 401 fallback of {@link withMarketAccessTokenFallback}.
+ * Credentials that identify the user: the trusted-client token when configured, else the
+ * user's database Market OAuth token. Never the anonymous M2M `mp_token` cookie.
+ */
+const userAuthHeaders = (ctx: MarketRequestContext): Record<string, string> | undefined =>
+  trustedClientHeaders(ctx) ??
+  (ctx.marketAccessTokenSource === 'db' ? bearerHeaders(ctx.marketAccessToken) : undefined);
+
+/**
+ * GET a Market catalog endpoint that accepts anonymous M2M credentials. The trusted-client
+ * token wins when configured; otherwise the DB user token, then the browser M2M cookie, with
+ * the 401 recovery of {@link withMarketAccessTokenFallback}.
  * Throws `MarketAPIError` (message `<failureMessage>: <statusText>`) on non-2xx.
  */
-export const fetchMarketJson = <T>(
+export const fetchMarketCatalogJson = <T>(
+  ctx: MarketRequestContext,
+  url: string | URL,
+  failureMessage: string,
+): Promise<T> => {
+  const trusted = trustedClientHeaders(ctx);
+  if (trusted) return requestMarketJson(url, failureMessage, {}, trusted);
+
+  return withMarketAccessTokenFallback(ctx, (accessToken) =>
+    requestMarketJson(url, failureMessage, {}, bearerHeaders(accessToken)),
+  );
+};
+
+/**
+ * Call a Market endpoint as the current user (identity lookups and writes): a single request
+ * with the trusted-client token or the user's database OAuth token. No M2M cookie, no retry.
+ * Throws `MarketAPIError` (message `<failureMessage>: <statusText>`) on non-2xx.
+ */
+export const fetchMarketUserJson = <T>(
   ctx: MarketRequestContext,
   url: string | URL,
   failureMessage: string,
   init: MarketRequestInit = {},
-): Promise<T> => {
-  const trustedClientToken = ctx.marketUserInfo && generateTrustedClientToken(ctx.marketUserInfo);
-  if (trustedClientToken) {
-    return requestMarketJson(url, failureMessage, init, {
-      'x-lobe-trust-token': trustedClientToken,
-    });
-  }
-
-  return withMarketAccessTokenFallback(ctx, (accessToken) =>
-    requestMarketJson(
-      url,
-      failureMessage,
-      init,
-      accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
-    ),
-  );
-};
+): Promise<T> => requestMarketJson(url, failureMessage, init, userAuthHeaders(ctx) ?? {});
 
 export interface MarketAccount {
   accountId: number;
@@ -140,19 +176,24 @@ export interface MarketAccount {
 
 /**
  * The current user's Market account (its `accountId` differs from the LobeHub userId),
- * or `null` when no credential is available or Market rejects them.
+ * or `null` when no user credential is available or Market rejects it.
  */
 export const fetchMarketAccount = async (
   ctx: MarketRequestContext,
 ): Promise<MarketAccount | null> => {
-  if (!ctx.marketUserInfo && !ctx.marketAccessToken) return null;
+  const authHeaders = userAuthHeaders(ctx);
+  if (!authHeaders?.['x-lobe-trust-token'] && !authHeaders?.Authorization) {
+    log('No user Market credential; skipping Market user info lookup');
+    return null;
+  }
 
   try {
     // Public origin: the OIDC userinfo endpoint belongs to sign-in.
-    return await fetchMarketJson<MarketAccount>(
-      ctx,
+    return await requestMarketJson<MarketAccount>(
       `${getMarketPublicBaseUrl()}/lobehub-oidc/userinfo`,
       'Failed to fetch Market user info',
+      {},
+      authHeaders,
     );
   } catch (error) {
     log('Error fetching Market user info: %O', error);

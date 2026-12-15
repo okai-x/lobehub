@@ -629,6 +629,8 @@ class DiscoverService {
   };
 
   getGroupAgentList = async (params: GroupAgentQueryParams = {}): Promise<any> => {
+    await this.safeInjectMPToken();
+
     const locale = globalHelpers.getCurrentLanguage();
     return lambdaClient.market.agentGroup.getAgentGroupList.query(
       {

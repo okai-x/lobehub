@@ -14,7 +14,12 @@ import {
   type AgentGroupForksResponse,
 } from '@/types/discover';
 
-import { fetchMarketAccount, fetchMarketJson } from './marketAccessToken';
+import {
+  fetchMarketAccount,
+  fetchMarketCatalogJson,
+  fetchMarketUserJson,
+  marketPathSegment,
+} from './marketAccessToken';
 import { mapMarketError } from './marketError';
 
 const log = debug('lambda-router:market:agent-group');
@@ -187,9 +192,9 @@ export const agentGroupRouter = router({
       log('forkAgentGroup input: %O', input);
 
       try {
-        const result = await fetchMarketJson<AgentGroupForkResponse>(
+        const result = await fetchMarketUserJson<AgentGroupForkResponse>(
           ctx,
-          `${getMarketServerBaseUrl()}/api/v1/agent-groups/${input.sourceIdentifier}/fork`,
+          `${getMarketServerBaseUrl()}/api/v1/agent-groups/${marketPathSegment(input.sourceIdentifier)}/fork`,
           'Failed to fork agent group',
           {
             body: {
@@ -250,9 +255,9 @@ export const agentGroupRouter = router({
       log('getAgentGroupForkSource input: %O', input);
 
       try {
-        return await fetchMarketJson<AgentGroupForkSourceResponse>(
+        return await fetchMarketCatalogJson<AgentGroupForkSourceResponse>(
           ctx,
-          `${getMarketServerBaseUrl()}/api/v1/agent-groups/${input.identifier}/fork-source`,
+          `${getMarketServerBaseUrl()}/api/v1/agent-groups/${marketPathSegment(input.identifier)}/fork-source`,
           'Failed to get agent group fork source',
         );
       } catch (error) {
@@ -275,9 +280,9 @@ export const agentGroupRouter = router({
       log('getAgentGroupForks input: %O', input);
 
       try {
-        return await fetchMarketJson<AgentGroupForksResponse>(
+        return await fetchMarketCatalogJson<AgentGroupForksResponse>(
           ctx,
-          `${getMarketServerBaseUrl()}/api/v1/agent-groups/${input.identifier}/forks`,
+          `${getMarketServerBaseUrl()}/api/v1/agent-groups/${marketPathSegment(input.identifier)}/forks`,
           'Failed to get agent group forks',
         );
       } catch (error) {
@@ -325,7 +330,7 @@ export const agentGroupRouter = router({
         if (input.status) params.append('status', input.status);
         if (input.visibility) params.append('visibility', input.visibility);
 
-        const result = await fetchMarketJson<any>(
+        const result = await fetchMarketCatalogJson<any>(
           ctx,
           `${getMarketServerBaseUrl()}/api/v1/agent-groups/list?${params.toString()}`,
           'Failed to get agent group list',

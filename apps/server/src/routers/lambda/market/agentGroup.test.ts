@@ -4,7 +4,6 @@ import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { generateTrustedClientToken } from '@/libs/trusted-client';
-import { readMarketAccessToken } from '@/server/services/market/userToken';
 
 import { agentGroupRouter } from './agentGroup';
 
@@ -58,10 +57,6 @@ vi.mock('@/libs/trusted-client', () => ({
   generateTrustedClientToken: vi.fn(function () {
     return 'trust-token';
   }),
-}));
-
-vi.mock('@/server/services/market/userToken', () => ({
-  readMarketAccessToken: vi.fn(async () => undefined),
 }));
 
 describe('agentGroupRouter.forkAgentGroup', () => {
@@ -180,7 +175,6 @@ describe('agentGroupRouter.getAgentGroupForkSource Market credentials', () => {
   });
 
   it('sends the browser mp_token cookie as bearer when the database has no Market token', async () => {
-    vi.mocked(readMarketAccessToken).mockResolvedValue(undefined);
     const caller = agentGroupRouter.createCaller({
       cookieMarketAccessToken: 'cookie-token',
       marketAccessToken: 'cookie-token',
@@ -196,7 +190,6 @@ describe('agentGroupRouter.getAgentGroupForkSource Market credentials', () => {
   });
 
   it('retries with the cookie token when Market rejects the database token with 401', async () => {
-    vi.mocked(readMarketAccessToken).mockResolvedValue('revoked-db-token');
     fetchSpy.mockImplementationOnce(
       async () => new Response('invalid_token', { status: 401, statusText: 'Unauthorized' }),
     );
