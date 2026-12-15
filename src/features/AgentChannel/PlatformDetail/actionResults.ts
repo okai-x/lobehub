@@ -6,7 +6,13 @@ interface TestConnectionFailure {
   valid: false;
 }
 
-export type TestConnectionOutcome = TestConnectionFailure | { valid: true };
+interface TestConnectionSuccess {
+  valid: true;
+  /** What works now but will fail later, e.g. a Feishu app missing scopes some features call. */
+  warnings?: Array<{ code?: string; message: string }>;
+}
+
+export type TestConnectionOutcome = TestConnectionFailure | TestConnectionSuccess;
 
 /**
  * Turn a `testConnection` response into the banner shown under the form.
@@ -18,7 +24,16 @@ export const toTestResult = (
   outcome: TestConnectionOutcome,
   hintForCode: (code: string) => string,
 ): TestResult => {
-  if (outcome.valid) return { type: 'success' };
+  if (outcome.valid) {
+    const warnings = outcome.warnings ?? [];
+    if (warnings.length === 0) return { type: 'success' };
+    const code = warnings.find((w) => w.code)?.code;
+    return {
+      errorDetail: warnings.map((w) => w.message).join('; '),
+      hint: (code && hintForCode(code)) || undefined,
+      type: 'warning',
+    };
+  }
 
   const code = outcome.errors.find((e) => e.code)?.code;
   return {

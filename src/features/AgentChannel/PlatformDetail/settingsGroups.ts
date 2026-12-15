@@ -184,8 +184,11 @@ export const groupWakeFields = (fields: FieldSchema[]): WakeSection[] => {
   return [...sections, more].filter((section) => section.fields.length > 0);
 };
 
-/** How the bot reaches the platform: how events arrive. */
-const CONNECT_KEYS = ['connectionMode'];
+/**
+ * How the bot reaches the platform: how events arrive, and what the app may call there (the
+ * extra scopes a Feishu / Lark bot's owner wants on the app, checked next to LobeHub's own).
+ */
+const CONNECT_KEYS = ['connectionMode', 'extraScopes'];
 
 /**
  * Split a platform's flat settings fields into the sections the page shows (one per tab).

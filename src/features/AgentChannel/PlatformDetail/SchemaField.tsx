@@ -192,6 +192,21 @@ export const SchemaField = memo<SchemaFieldProps>(
     const placeholder = field.placeholder ? t(field.placeholder) : t(field.label);
     let children: React.ReactNode;
     switch (field.type) {
+      case 'array': {
+        // A list of plain names (e.g. Feishu scopes): typed or pasted as tags, split on commas,
+        // spaces and new lines so a list copied from a console goes in at once.
+        children = (
+          <Select
+            disabled={disabled}
+            mode="tags"
+            options={[]}
+            placeholder={placeholder}
+            style={{ width: '100%' }}
+            tokenSeparators={[',', ' ', '\n']}
+          />
+        );
+        break;
+      }
       case 'password': {
         children = (
           <FormPassword

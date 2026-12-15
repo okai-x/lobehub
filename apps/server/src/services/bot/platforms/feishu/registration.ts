@@ -1,5 +1,7 @@
 import { gzipSync } from 'node:zlib';
 
+import { FEISHU_BOT_SCOPES } from './scopes';
+
 /**
  * Feishu / Lark "scan to create an app": the OAuth 2.0 device authorization
  * flow behind the official SDK's `registerApp` (`@larksuiteoapi/node-sdk`).
@@ -18,38 +20,15 @@ export const FEISHU_REGISTRATION_DOMAINS = {
 export type FeishuRegistrationBrand = keyof typeof FEISHU_REGISTRATION_DOMAINS;
 
 /**
- * What an agent bot needs on top of the platform's bot template: receive and
- * send messages, read chat history and files, read docs shared into chats, and
- * read and write Bitable (多维表格) bases (see the Feishu bot setup reference).
- * Bitable is the most common thing teams ask a bot to work on; an app created
- * without these scopes fails with `99991672 app_scope_not_applied` and the
- * user has to find the developer console, add them and re-publish. Unknown
- * names are ignored by the confirm page, so this list only ever adds.
+ * What an agent bot needs on top of the platform's bot template: the message
+ * event, and every scope in {@link FEISHU_BOT_SCOPES}. An app created without
+ * them fails with `99991672 app_scope_not_applied` and the user has to find
+ * the developer console, add them and re-publish. Unknown names are ignored by
+ * the confirm page, so this list only ever adds.
  */
 export const AGENT_BOT_APP_ADDONS = {
   events: { items: { tenant: ['im.message.receive_v1'] } },
-  scopes: {
-    tenant: [
-      'im:message',
-      'im:message:send_as_bot',
-      'im:message:readonly',
-      'im:message.group_at_msg:readonly',
-      'im:message.p2p_msg:readonly',
-      'im:message.group_msg',
-      'im:resource',
-      'im:chat:readonly',
-      'docx:document:readonly',
-      'wiki:wiki:readonly',
-      'base:app:read',
-      'base:table:read',
-      'base:field:read',
-      'base:view:read',
-      'base:record:read',
-      'base:record:create',
-      'base:record:update',
-      'base:record:delete',
-    ],
-  },
+  scopes: { tenant: FEISHU_BOT_SCOPES.map((item) => item.scope) },
 };
 
 export interface FeishuAppPreset {

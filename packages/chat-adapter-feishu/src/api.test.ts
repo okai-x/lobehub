@@ -216,6 +216,58 @@ describe('LarkApiClient.getAppOwnerId', () => {
   });
 });
 
+describe('LarkApiClient.listAppScopes', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reads the app scopes with their grant status and token type', async () => {
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValueOnce(tokenResponse())
+      .mockResolvedValueOnce(
+        jsonResponse({
+          code: 0,
+          data: {
+            scopes: [
+              { grant_status: 1, scope_name: 'im:message', scope_type: 'tenant' },
+              { grant_status: 2, scope_name: 'docx:document:readonly', scope_type: 'tenant' },
+              { grant_status: 1, scope_name: 'im:chat:readonly' },
+              { grant_status: 1, scope_name: 'contact:user.base:readonly', scope_type: 'user' },
+              { grant_status: 1 },
+            ],
+          },
+          msg: 'ok',
+        }),
+      );
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await expect(new LarkApiClient('cli_app', 'secret', 'lark').listAppScopes()).resolves.toEqual([
+      { grantStatus: 1, scopeName: 'im:message', scopeType: 'tenant' },
+      { grantStatus: 2, scopeName: 'docx:document:readonly', scopeType: 'tenant' },
+      { grantStatus: 1, scopeName: 'im:chat:readonly', scopeType: 'tenant' },
+      { grantStatus: 1, scopeName: 'contact:user.base:readonly', scopeType: 'user' },
+    ]);
+    expect(fetchSpy.mock.calls[1][0]).toBe(
+      'https://open.larksuite.com/open-apis/application/v6/scopes',
+    );
+  });
+
+  it('surfaces a Lark error as LarkApiError', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(jsonResponse({ code: 212_100, msg: 'app not install' })),
+    );
+
+    await expect(
+      new LarkApiClient('cli_app', 'secret', 'feishu').listAppScopes(),
+    ).rejects.toMatchObject({ code: 212_100, name: 'LarkApiError' });
+  });
+});
+
 describe('LarkApiClient sendMessage', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 

@@ -38,6 +38,7 @@ import {
   beginFeishuAppRegistration,
   pollFeishuAppRegistration,
 } from '@/server/services/bot/platforms/feishu/registration';
+import { parseExtraScopes, readFeishuScopes } from '@/server/services/bot/platforms/feishu/scopes';
 import { flattenBotWakeSettings } from '@/server/services/conversationWake/config';
 import { GatewayService } from '@/server/services/gateway';
 import { isMessageGatewayHostingUnavailable } from '@/server/services/gateway/nodeGatewayOnly';
@@ -526,7 +527,7 @@ export const agentBotProviderRouter = router({
         };
       }
 
-      return { valid: true as const };
+      return { valid: true as const, warnings: result.warnings ?? [] };
     }),
 
   /**
@@ -605,6 +606,30 @@ export const agentBotProviderRouter = router({
             error instanceof Error ? error.message : 'Failed to fetch app info from Feishu / Lark',
         });
       }
+    }),
+
+  /**
+   * The Feishu / Lark app's scopes next to the ones LobeHub needs and the
+   * bot's own `settings.extraScopes`, with a console link that adds whatever
+   * is missing. Reads the app with its stored credentials; a failure to read
+   * comes back as a report, never as an error, so the channel page stays up.
+   */
+  feishuScopes: agentBotProviderProcedure
+    .input(z.object({ id: z.string() }))
+    .query(async ({ input, ctx }) => {
+      const provider = await ctx.agentBotProviderModel.findById(input.id);
+      if (!provider || (provider.platform !== 'feishu' && provider.platform !== 'lark')) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: BOT_NOT_FOUND_MESSAGE });
+      }
+
+      return readFeishuScopes({
+        appId: provider.applicationId,
+        appSecret: provider.credentials.appSecret,
+        brand: provider.platform,
+        extraScopes: parseExtraScopes(
+          (provider.settings as Record<string, unknown> | null)?.extraScopes,
+        ),
+      });
     }),
 
   wechatGetQrCode: authedProcedure.mutation(async ({ ctx }) => {
