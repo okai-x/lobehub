@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AGENT_BOT_APP_ADDONS } from './registration';
+import { FEISHU_SCOPE_CATALOG } from './scopeCatalog.gen';
 import {
   FEISHU_BOT_SCOPES,
   parseExtraScopes,
@@ -58,6 +59,10 @@ describe('FEISHU_BOT_SCOPES', () => {
         'application:application:self_manage',
       ]),
     );
+  });
+
+  it('names only scopes in the official catalog', () => {
+    expect(REQUIRED.filter((scope) => !FEISHU_SCOPE_CATALOG.has(scope))).toEqual([]);
   });
 
   it('is what the scan-to-create flow pre-fills', () => {
@@ -157,6 +162,49 @@ describe('readFeishuScopes', () => {
     expect(report.applyUrl).toBe(scopeApplyUrl('lark', 'cli_app', ['base:record:create']));
   });
 
+  it('marks an extra scope Lark has no such name for as unknown, and leaves it out of the link', async () => {
+    stubScopes(declaredScopes());
+
+    const report = await read(['sheets:spreadsheets:readonly', 'sheets:spreadsheet:readonly']);
+
+    if (report.status !== 'read') throw new Error('expected a read report');
+    expect(report.rows.filter((row) => row.source === 'custom')).toEqual([
+      { scope: 'sheets:spreadsheets:readonly', source: 'custom', status: 'unknown' },
+      { scope: 'sheets:spreadsheet:readonly', source: 'custom', status: 'missing' },
+    ]);
+    expect(report.unknown).toEqual(['sheets:spreadsheets:readonly']);
+    expect(report.missing).toEqual(['sheets:spreadsheet:readonly']);
+    expect(report.applyUrl).toBe(
+      scopeApplyUrl('feishu', 'cli_app', ['sheets:spreadsheet:readonly']),
+    );
+  });
+
+  it('has no link when the only extra scopes Lark does not know', async () => {
+    stubScopes(declaredScopes());
+    await expect(read(['sheets:spreadsheets:readonly'])).resolves.toMatchObject({
+      applyUrl: null,
+      missing: [],
+      unknown: ['sheets:spreadsheets:readonly'],
+    });
+  });
+
+  it('trusts a scope the app holds even when the catalog lacks it', async () => {
+    stubScopes([
+      ...declaredScopes(),
+      { grant_status: 1, scope_name: 'newly:added:scope', scope_type: 'tenant' },
+      { grant_status: 2, scope_name: 'other:new:scope', scope_type: 'tenant' },
+    ]);
+
+    const report = await read(['newly:added:scope', 'other:new:scope']);
+
+    if (report.status !== 'read') throw new Error('expected a read report');
+    expect(report.rows.filter((row) => row.source === 'custom').map((row) => row.status)).toEqual([
+      'granted',
+      'pending',
+    ]);
+    expect(report.unknown).toEqual([]);
+  });
+
   it('has no link when nothing is missing', async () => {
     stubScopes(declaredScopes());
     await expect(read()).resolves.toMatchObject({ applyUrl: null, missing: [], status: 'read' });
@@ -224,6 +272,7 @@ describe('scopeWarnings', () => {
         pending: ['docx:document:readonly'],
         rows: [],
         status: 'read',
+        unknown: [],
       }),
     ).toEqual([
       {
@@ -234,9 +283,35 @@ describe('scopeWarnings', () => {
     ]);
   });
 
+  it('names extra scopes Lark has no such name for, apart from missing ones', () => {
+    expect(
+      scopeWarnings({
+        applyUrl: null,
+        missing: [],
+        pending: [],
+        rows: [],
+        status: 'read',
+        unknown: ['sheets:spreadsheets:readonly'],
+      }),
+    ).toEqual([
+      {
+        code: 'unknown_scopes',
+        field: 'scopes',
+        message: expect.stringContaining('sheets:spreadsheets:readonly'),
+      },
+    ]);
+  });
+
   it('is empty when every scope is granted, or the read failed for a non-scope reason', () => {
     expect(
-      scopeWarnings({ applyUrl: null, missing: [], pending: [], rows: [], status: 'read' }),
+      scopeWarnings({
+        applyUrl: null,
+        missing: [],
+        pending: [],
+        rows: [],
+        status: 'read',
+        unknown: [],
+      }),
     ).toEqual([]);
     expect(
       scopeWarnings({ applyUrl: null, detail: 'x', reason: 'platform', status: 'unreadable' }),
