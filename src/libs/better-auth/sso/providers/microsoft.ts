@@ -15,6 +15,8 @@ const provider: BuiltinProviderDefinition<MicrosoftEnv, 'microsoft'> = {
     authority: env.AUTH_MICROSOFT_AUTHORITY_URL,
     clientId: env.AUTH_MICROSOFT_ID,
     clientSecret: env.AUTH_MICROSOFT_SECRET,
+    // Without it Microsoft silently signs in with the browser's current account.
+    prompt: 'select_account',
     tenantId: env.AUTH_MICROSOFT_TENANT_ID,
   }),
   checkEnvs: () => {
