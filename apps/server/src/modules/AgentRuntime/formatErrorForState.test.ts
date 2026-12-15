@@ -533,6 +533,18 @@ describe('readDispatchErrorContext', () => {
     expect(JSON.stringify(context)).not.toContain('凭证管理');
   });
 
+  it('keeps the missing Market authorization flag, and only when it is true', () => {
+    expect(readDispatchErrorContext(sandboxFailure({ sandboxAuthMissing: true }))).toEqual({
+      agentType: 'claude-code',
+      sandboxAuthMissing: true,
+      stage: 'sandbox_spawn',
+    });
+    expect(readDispatchErrorContext(sandboxFailure({ sandboxAuthMissing: 'yes' }))).toEqual({
+      agentType: 'claude-code',
+      stage: 'sandbox_spawn',
+    });
+  });
+
   it('drops a credential that is not an environment-variable name', () => {
     expect(
       readDispatchErrorContext(sandboxFailure({ missingCredential: 'sk-ant-oat01-AbC_dEf' })),

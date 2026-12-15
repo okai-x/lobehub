@@ -281,6 +281,10 @@ export async function spawnHeteroSandbox(params: SandboxRunParams): Promise<void
   });
 
   if (!result.success) {
-    throw new Error(result.error?.message || 'Failed to spawn heterogeneous sandbox');
+    const error = new Error(result.error?.message || 'Failed to spawn heterogeneous sandbox');
+    // Keep the sandbox's error code (e.g. `unauthorized`) so the dispatch can
+    // tell a missing Market authorization (`isSandboxAuthError`) from a crash.
+    if (result.error?.name) error.name = result.error.name;
+    throw error;
   }
 }

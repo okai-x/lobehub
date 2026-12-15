@@ -312,6 +312,41 @@ describe('channel settings form: access tab', () => {
     expect(confirmModal).toHaveBeenCalledTimes(1);
   });
 
+  it('asks before opening the devices to everyone, and warns once they are', () => {
+    state.copy = en;
+    vi.mocked(confirmModal).mockClear();
+
+    render(<Harness settings={{ userId: 'owner-1' }} />);
+
+    const who = screen.getByRole('radiogroup', { name: en['channel.access.device.label'] });
+    fireEvent.click(
+      within(who).getByRole('radio', {
+        name: new RegExp(en['channel.access.device.everyoneDesc']),
+      }),
+    );
+
+    expect(confirmModal).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(en['channel.access.device.everyoneRisk'])).toBeNull();
+  });
+
+  it('keeps the channel limit and drops the owner warning when devices are open to everyone', () => {
+    state.copy = zh;
+
+    render(<Harness settings={{ devicePolicy: 'everyone' }} />);
+
+    const who = screen.getByRole('radiogroup', { name: zh['channel.access.device.label'] });
+    expect(
+      within(who).getByRole('radio', {
+        name: new RegExp(zh['channel.access.device.everyoneDesc']),
+      }),
+    ).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByText(zh['channel.access.device.everyoneRisk'])).toBeVisible();
+    expect(
+      screen.getByRole('radiogroup', { name: zh['channel.access.device.channel.label'] }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(zh['channel.access.device.ownerMissing'])).toBeNull();
+  });
+
   it('warns that nobody can use the devices until the owner ID is filled', () => {
     state.copy = en;
 

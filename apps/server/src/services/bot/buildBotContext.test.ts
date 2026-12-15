@@ -177,4 +177,38 @@ describe('buildBotContext', () => {
       expect(ctx).not.toHaveProperty('isDeviceChannelGranted');
     });
   });
+
+  describe('devices open to everyone', () => {
+    it('opens the devices to a sender who is not the owner', () => {
+      const ctx = buildBotContext({
+        ...baseParams,
+        authorUserId: 'stranger',
+        deviceOpenToAll: true,
+        operatorUserId: 'owner-1',
+      });
+      expect(ctx.isOwner).toBe(false);
+      expect(ctx.isDeviceOpenToAll).toBe(true);
+    });
+
+    it('does not open them to an unknown sender', () => {
+      const ctx = buildBotContext({
+        ...baseParams,
+        authorUserId: undefined,
+        deviceOpenToAll: true,
+        operatorUserId: 'owner-1',
+      });
+      expect(ctx).not.toHaveProperty('isDeviceOpenToAll');
+    });
+
+    it('leaves the owner marked as owner only', () => {
+      const ctx = buildBotContext({
+        ...baseParams,
+        authorUserId: 'owner-1',
+        deviceOpenToAll: true,
+        operatorUserId: 'owner-1',
+      });
+      expect(ctx.isOwner).toBe(true);
+      expect(ctx).not.toHaveProperty('isDeviceOpenToAll');
+    });
+  });
 });

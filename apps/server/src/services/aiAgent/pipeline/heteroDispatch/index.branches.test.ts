@@ -1033,8 +1033,13 @@ describe('dispatchHeteroAgent — cloud sandbox', () => {
     const marketService = { market: { creds: { list: vi.fn().mockResolvedValue({ data: [] }) } } };
     const credentialMissing =
       'CLAUDE_CODE_OAUTH_TOKEN 未设置。请先在凭证管理中添加该凭证后再运行 claude-code。';
-    const spawnFailure = async (ctx: ExecRunContext, detail = credentialMissing) => {
-      mocks.spawnHeteroSandbox.mockRejectedValueOnce(new Error(detail));
+    const spawnFailure = async (
+      ctx: ExecRunContext,
+      detail: Error | string = credentialMissing,
+    ) => {
+      mocks.spawnHeteroSandbox.mockRejectedValueOnce(
+        typeof detail === 'string' ? new Error(detail) : detail,
+      );
       const { deps } = createDeps({ getMarketService: vi.fn().mockResolvedValue(marketService) });
       await dispatchHeteroAgent(deps, ctx, createInput('claude-code'));
       await vi.waitFor(() => expect(mocks.finalizeHeteroDispatchError).toHaveBeenCalled());
@@ -1103,6 +1108,12 @@ describe('dispatchHeteroAgent — cloud sandbox', () => {
       const params = await spawnFailure(sandboxAgent(), detail);
 
       expect(params.dispatch).toEqual({ agentType: 'claude-code', stage: 'sandbox_spawn' });
+    });
+
+    it('marks a sandbox without Market authorization', async () => {
+      const authError = Object.assign(new Error('Market auth missing'), { name: 'unauthorized' });
+      const { dispatch } = await spawnFailure(sandboxAgent(), authError);
+      expect(dispatch).toMatchObject({ sandboxAuthMissing: true, stage: 'sandbox_spawn' });
     });
   });
 });

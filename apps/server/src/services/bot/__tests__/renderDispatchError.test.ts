@@ -82,6 +82,57 @@ describe('fail-fast dispatch IM errors', () => {
     },
   );
 
+  /**
+   * A sandbox without Market authorization (self-hosted, owner never connected
+   * Market) fails on every retry, so "try again later" sends people in circles.
+   */
+  it.each([
+    [
+      'en-US',
+      "You don't have access to this bot's device. Ask the bot owner to grant you Device access in the channel settings.",
+    ],
+    ['zh-CN', '你没有这台设备的操作权限。请让 Bot 所有者在频道的「设备权限」中为你授权。'],
+  ] as const)('sends a denied sender to the device grant, not a retry (%s)', (lng, cause) => {
+    const reply = render(
+      {
+        agentType: 'claude-code',
+        deviceAccessDenied: true,
+        sandboxAuthMissing: true,
+        stage: 'sandbox_spawn',
+      },
+      lng,
+    );
+
+    expect(reply.split('\n')[1]).toBe(cause);
+  });
+
+  it.each([
+    ['en-US', "LobeHub Market account isn't connected", /try again/i],
+    ['zh-CN', '尚未连接 LobeHub Market 账号', /重试/],
+  ] as const)(
+    'names the missing Market connection without retry advice (%s)',
+    (lng, cause, retry) => {
+      const reply = render(
+        { agentType: 'claude-code', sandboxAuthMissing: true, stage: 'sandbox_spawn' },
+        lng,
+      );
+
+      expect(reply).toContain(cause);
+      expect(reply.split('\n')[1]).not.toMatch(retry);
+    },
+  );
+
+  it('keeps a missing credential ahead of the Market connection', () => {
+    const reply = render({
+      agentType: 'claude-code',
+      missingCredential: 'CLAUDE_CODE_OAUTH_TOKEN',
+      sandboxAuthMissing: true,
+      stage: 'sandbox_spawn',
+    });
+
+    expect(reply).toContain('missing the `CLAUDE_CODE_OAUTH_TOKEN` credential');
+  });
+
   it('falls back to the legacy reply without a dispatch context', () => {
     expect(render(undefined)).toBe(`**Agent Execution Failed**\nOperation ID: \`${OPERATION_ID}\``);
   });

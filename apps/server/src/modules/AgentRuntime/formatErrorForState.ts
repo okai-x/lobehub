@@ -88,6 +88,7 @@ export const readDispatchErrorContext = (
     ...(dispatch.deviceAccessDenied === true && { deviceAccessDenied: true }),
     ...(typeof missingCredential === 'string' &&
       CREDENTIAL_NAME.test(missingCredential) && { missingCredential }),
+    ...(dispatch.sandboxAuthMissing === true && { sandboxAuthMissing: true }),
     stage: 'sandbox_spawn',
   };
 };
