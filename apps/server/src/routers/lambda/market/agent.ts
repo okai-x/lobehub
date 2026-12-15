@@ -1,3 +1,4 @@
+import { MarketAPIError } from '@lobehub/market-sdk';
 import { TRPCError } from '@trpc/server';
 import debug from 'debug';
 import { customAlphabet } from 'nanoid/non-secure';
@@ -6,20 +7,20 @@ import { z } from 'zod';
 import { withScopedPermission } from '@/business/server/trpc-middlewares/rbacPermission';
 import { authedProcedure, router } from '@/libs/trpc/lambda';
 import { marketSDK, marketUserInfo, serverDatabase } from '@/libs/trpc/lambda/middleware';
-import { type TrustedClientUserInfo } from '@/libs/trusted-client';
-import { generateTrustedClientToken } from '@/libs/trusted-client';
 import { normalizeLocale } from '@/locales/resources';
-import { getMarketPublicBaseUrl, getMarketServerBaseUrl } from '@/server/services/market/baseUrl';
-import { readMarketAccessToken } from '@/server/services/market/userToken';
-import type { AgentForkBatchResult, AgentForkResponse } from '@/types/discover';
+import { getMarketServerBaseUrl } from '@/server/services/market/baseUrl';
+import type {
+  AgentForkBatchResult,
+  AgentForkResponse,
+  AgentForkSourceResponse,
+  AgentForksResponse,
+} from '@/types/discover';
 
-/** Public origin, kept for the Market OIDC userinfo request, which belongs to sign-in. */
-const MARKET_BASE_URL = getMarketPublicBaseUrl();
-
-interface MarketUserInfo {
-  accountId: number;
-  sub: string;
-}
+import {
+  fetchMarketAccount,
+  fetchMarketJson,
+  type MarketRequestContext,
+} from './marketAccessToken';
 
 const log = debug('lambda-router:market:agent');
 
@@ -31,94 +32,6 @@ const generateMarketIdentifier = () => {
   const alphabet = '0123456789abcdefghijklmnopqrstuvwxyz';
   const generate = customAlphabet(alphabet, 8);
   return generate();
-};
-
-interface FetchMarketUserInfoOptions {
-  accessToken?: string;
-  userInfo?: TrustedClientUserInfo;
-}
-
-/**
- * Fetch Market user info using either trustedClientToken or accessToken
- * Returns the Market accountId which is different from LobeChat userId
- *
- * Priority:
- * 1. trustedClientToken (if userInfo is provided and TRUSTED_CLIENT_SECRET is configured)
- * 2. accessToken (if provided, from OIDC flow)
- */
-const fetchMarketUserInfo = async (
-  options: FetchMarketUserInfoOptions,
-): Promise<MarketUserInfo | null> => {
-  const { userInfo, accessToken } = options;
-
-  try {
-    const userInfoUrl = `${MARKET_BASE_URL}/lobehub-oidc/userinfo`;
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-
-    // Try trustedClientToken first (if userInfo is available)
-    if (userInfo) {
-      const trustedClientToken = generateTrustedClientToken(userInfo);
-      if (trustedClientToken) {
-        headers['x-lobe-trust-token'] = trustedClientToken;
-        log('Using trustedClientToken for user info fetch');
-      }
-    }
-
-    // Fall back to accessToken if no trustedClientToken
-    if (!headers['x-lobe-trust-token'] && accessToken) {
-      headers['Authorization'] = `Bearer ${accessToken}`;
-      log('Using accessToken for user info fetch');
-    }
-
-    // If neither authentication method is available, return null
-    if (!headers['x-lobe-trust-token'] && !headers['Authorization']) {
-      log('No authentication method available for fetching user info');
-      return null;
-    }
-
-    const response = await fetch(userInfoUrl, {
-      headers,
-      method: 'GET',
-    });
-
-    if (!response.ok) {
-      log('Failed to fetch Market user info: %s %s', response.status, response.statusText);
-      return null;
-    }
-
-    return (await response.json()) as MarketUserInfo;
-  } catch (error) {
-    log('Error fetching Market user info: %O', error);
-    return null;
-  }
-};
-
-/**
- * Build market-API auth headers from a procedure context.
- * Mirrors the inline pattern used by other market.* procedures.
- */
-const buildMarketAuthHeaders = (ctx: {
-  marketOidcAccessToken?: string;
-  marketUserInfo?: TrustedClientUserInfo;
-}): Record<string, string> => {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-
-  if (ctx.marketUserInfo) {
-    const trustedClientToken = generateTrustedClientToken(ctx.marketUserInfo);
-    if (trustedClientToken) {
-      headers['x-lobe-trust-token'] = trustedClientToken;
-    }
-  }
-
-  if (!headers['x-lobe-trust-token'] && ctx.marketOidcAccessToken) {
-    headers['Authorization'] = `Bearer ${ctx.marketOidcAccessToken}`;
-  }
-
-  return headers;
 };
 
 const withActingAccountHeader = async <T>(
@@ -161,51 +74,40 @@ interface ForkAgentItemInput {
 
 const forkOneAgent = async (
   item: ForkAgentItemInput,
-  baseHeaders: Record<string, string>,
+  ctx: MarketRequestContext,
 ): Promise<AgentForkBatchResult> => {
   try {
-    const forkUrl = `${getMarketServerBaseUrl()}/api/v1/agents/${item.sourceIdentifier}/fork`;
-    // Clone so per-item actAs doesn't leak across the batch.
-    const headers = { ...baseHeaders };
-    if (item.actAs !== undefined) {
-      headers['x-lobe-owner-account-id'] = String(item.actAs);
-    }
-    const response = await fetch(forkUrl, {
-      body: JSON.stringify({
-        identifier: item.identifier,
-        name: item.name,
-        status: item.status,
-        versionNumber: item.versionNumber,
-        visibility: item.visibility,
-      }),
-      headers,
-      method: 'POST',
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      log(
-        'Fork agent failed (source=%s): %s %s - %s',
-        item.sourceIdentifier,
-        response.status,
-        response.statusText,
-        errorText,
-      );
+    const data = await fetchMarketJson<AgentForkResponse>(
+      ctx,
+      `${getMarketServerBaseUrl()}/api/v1/agents/${item.sourceIdentifier}/fork`,
+      'Failed to fork agent',
+      {
+        body: {
+          identifier: item.identifier,
+          name: item.name,
+          status: item.status,
+          versionNumber: item.versionNumber,
+          visibility: item.visibility,
+        },
+        headers:
+          item.actAs === undefined ? undefined : { 'x-lobe-owner-account-id': String(item.actAs) },
+        method: 'POST',
+      },
+    );
+    log('Fork agent success (source=%s)', item.sourceIdentifier);
+    return { data, sourceIdentifier: item.sourceIdentifier, success: true };
+  } catch (error) {
+    log('Error forking agent (source=%s): %O', item.sourceIdentifier, error);
+    if (error instanceof MarketAPIError) {
       return {
         error: {
-          code: `HTTP_${response.status}`,
-          message: errorText || response.statusText || 'Failed to fork agent',
+          code: `HTTP_${error.status}`,
+          message: (error.errorBody as string) || error.message,
         },
         sourceIdentifier: item.sourceIdentifier,
         success: false,
       };
     }
-
-    const data = (await response.json()) as AgentForkResponse;
-    log('Fork agent success (source=%s)', item.sourceIdentifier);
-    return { data, sourceIdentifier: item.sourceIdentifier, success: true };
-  } catch (error) {
-    log('Error forking agent (source=%s): %O', item.sourceIdentifier, error);
     return {
       error: {
         code: 'FORK_FAILED',
@@ -233,28 +135,9 @@ const forkAgentItemSchema = z.object({
 });
 
 // Authenticated procedure for agent management
-// Requires user to be logged in and has MarketSDK initialized
-// Also fetches user's market accessToken from database for OIDC authentication
-const agentProcedure = authedProcedure
-  .use(serverDatabase)
-  .use(marketUserInfo)
-  .use(marketSDK)
-  .use(async ({ ctx, next }) => {
-    // Get user's market accessToken from database (stored by MarketAuthProvider after OIDC login)
-    let marketOidcAccessToken: string | undefined;
-    try {
-      marketOidcAccessToken = await readMarketAccessToken(ctx.serverDB, ctx.userId);
-      log('marketOidcAccessToken from DB exists=%s', !!marketOidcAccessToken);
-    } catch (error) {
-      log('Failed to get marketOidcAccessToken from DB: %O', error);
-    }
-
-    return next({
-      ctx: {
-        marketOidcAccessToken,
-      },
-    });
-  });
+// Market credentials (trusted client, database OAuth token, or browser mp_token cookie)
+// are resolved once by the marketUserInfo middleware.
+const agentProcedure = authedProcedure.use(serverDatabase).use(marketUserInfo).use(marketSDK);
 const agentWriteProcedure = agentProcedure.use(withScopedPermission('agent:create'));
 
 // Schema definitions
@@ -349,14 +232,8 @@ export const agentRouter = router({
           };
         }
 
-        // Get Market user info to get accountId
-        // Support both trustedClientToken and OIDC accessToken authentication
-        const userInfo = ctx.marketUserInfo as TrustedClientUserInfo | undefined;
-        const accessToken = (ctx as { marketOidcAccessToken?: string }).marketOidcAccessToken;
-        let currentAccountId: number | null = null;
-
-        const marketUserInfoResult = await fetchMarketUserInfo({ accessToken, userInfo });
-        currentAccountId = marketUserInfoResult?.accountId ?? null;
+        // Market accountId differs from the LobeHub userId
+        const currentAccountId = (await fetchMarketAccount(ctx))?.accountId ?? null;
 
         const ownerId = agentDetail.ownerId;
         const isOwner = currentAccountId !== null && `${ownerId}` === `${currentAccountId}`;
@@ -473,9 +350,7 @@ export const agentRouter = router({
     .mutation(async ({ input, ctx }) => {
       log('forkAgent batch size: %d', input.items.length);
 
-      const headers = buildMarketAuthHeaders(ctx);
-
-      return Promise.all(input.items.map((item) => forkOneAgent(item, headers)));
+      return Promise.all(input.items.map((item) => forkOneAgent(item, ctx)));
     }),
 
   /**
@@ -512,39 +387,12 @@ export const agentRouter = router({
       url.searchParams.set('_ts', String(Date.now()));
       url.searchParams.set('locale', normalizeLocale(input.locale));
 
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
-
-      const userInfo = ctx.marketUserInfo as TrustedClientUserInfo | undefined;
-      const accessToken = (ctx as { marketOidcAccessToken?: string }).marketOidcAccessToken;
-
-      if (userInfo) {
-        const trustedClientToken = generateTrustedClientToken(userInfo);
-        if (trustedClientToken) {
-          headers['x-lobe-trust-token'] = trustedClientToken;
-        }
-      }
-
-      if (!headers['x-lobe-trust-token'] && accessToken) {
-        headers['Authorization'] = `Bearer ${accessToken}`;
-      }
-
       try {
-        const response = await fetch(url, { headers, method: 'GET' });
-
-        if (!response.ok) {
-          const errorText = await response.text();
-          log(
-            'Get onboarding full failed: %s %s - %s',
-            response.status,
-            response.statusText,
-            errorText,
-          );
-          throw new Error(`Failed to get onboarding full: ${response.statusText}`);
-        }
-
-        return (await response.json()) as Record<string, unknown[]>;
+        return await fetchMarketJson<Record<string, unknown[]>>(
+          ctx,
+          url,
+          'Failed to get onboarding full',
+        );
       } catch (error) {
         log('Error getting onboarding full: %O', error);
         throw new TRPCError({
@@ -565,44 +413,11 @@ export const agentRouter = router({
       log('getAgentForkSource input: %O', input);
 
       try {
-        const forkSourceUrl = `${getMarketServerBaseUrl()}/api/v1/agents/${input.identifier}/fork-source`;
-
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-        };
-
-        const userInfo = ctx.marketUserInfo as TrustedClientUserInfo | undefined;
-        const accessToken = (ctx as { marketOidcAccessToken?: string }).marketOidcAccessToken;
-
-        if (userInfo) {
-          const trustedClientToken = generateTrustedClientToken(userInfo);
-          if (trustedClientToken) {
-            headers['x-lobe-trust-token'] = trustedClientToken;
-          }
-        }
-
-        if (!headers['x-lobe-trust-token'] && accessToken) {
-          headers['Authorization'] = `Bearer ${accessToken}`;
-        }
-
-        const response = await fetch(forkSourceUrl, {
-          headers,
-          method: 'GET',
-        });
-
-        if (!response.ok) {
-          const errorText = await response.text();
-          log(
-            'Get agent fork source failed: %s %s - %s',
-            response.status,
-            response.statusText,
-            errorText,
-          );
-          throw new Error(`Failed to get agent fork source: ${response.statusText}`);
-        }
-
-        const result = await response.json();
-        return result;
+        return await fetchMarketJson<AgentForkSourceResponse>(
+          ctx,
+          `${getMarketServerBaseUrl()}/api/v1/agents/${input.identifier}/fork-source`,
+          'Failed to get agent fork source',
+        );
       } catch (error) {
         log('Error getting agent fork source: %O', error);
         throw new TRPCError({
@@ -623,44 +438,11 @@ export const agentRouter = router({
       log('getAgentForks input: %O', input);
 
       try {
-        const forksUrl = `${getMarketServerBaseUrl()}/api/v1/agents/${input.identifier}/forks`;
-
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-        };
-
-        const userInfo = ctx.marketUserInfo as TrustedClientUserInfo | undefined;
-        const accessToken = (ctx as { marketOidcAccessToken?: string }).marketOidcAccessToken;
-
-        if (userInfo) {
-          const trustedClientToken = generateTrustedClientToken(userInfo);
-          if (trustedClientToken) {
-            headers['x-lobe-trust-token'] = trustedClientToken;
-          }
-        }
-
-        if (!headers['x-lobe-trust-token'] && accessToken) {
-          headers['Authorization'] = `Bearer ${accessToken}`;
-        }
-
-        const response = await fetch(forksUrl, {
-          headers,
-          method: 'GET',
-        });
-
-        if (!response.ok) {
-          const errorText = await response.text();
-          log(
-            'Get agent forks failed: %s %s - %s',
-            response.status,
-            response.statusText,
-            errorText,
-          );
-          throw new Error(`Failed to get agent forks: ${response.statusText}`);
-        }
-
-        const result = await response.json();
-        return result;
+        return await fetchMarketJson<AgentForksResponse>(
+          ctx,
+          `${getMarketServerBaseUrl()}/api/v1/agents/${input.identifier}/forks`,
+          'Failed to get agent forks',
+        );
       } catch (error) {
         log('Error getting agent forks: %O', error);
         throw new TRPCError({
@@ -741,14 +523,8 @@ export const agentRouter = router({
             const agentDetail = await ctx.marketSDK.agents.getAgentDetail(inputIdentifier);
             log('Agent detail for ownership check: ownerId=%s', agentDetail?.ownerId);
 
-            // Get Market user info to get accountId (Market's user ID)
-            // Support both trustedClientToken and OIDC accessToken authentication
-            const userInfo = ctx.marketUserInfo as TrustedClientUserInfo | undefined;
-            const accessToken = (ctx as { marketOidcAccessToken?: string }).marketOidcAccessToken;
-            let currentAccountId: number | null = null;
-
-            const marketUserInfoResult = await fetchMarketUserInfo({ accessToken, userInfo });
-            currentAccountId = marketUserInfoResult?.accountId ?? null;
+            // Market accountId differs from the LobeHub userId
+            const currentAccountId = (await fetchMarketAccount(ctx))?.accountId ?? null;
             log('Market user info: accountId=%s', currentAccountId);
 
             const ownerId = agentDetail?.ownerId;

@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { generateTrustedClientToken } from '@/libs/trusted-client';
+import { readMarketAccessToken } from '@/server/services/market/userToken';
+
 import { agentRouter } from './agent';
 
 const { mockMarketSDK, mockCreateAgentVersionHeader } = vi.hoisted(() => {
@@ -62,11 +65,16 @@ vi.mock('@/libs/trusted-client', () => ({
   }),
 }));
 
+vi.mock('@/server/services/market/userToken', () => ({
+  readMarketAccessToken: vi.fn(async () => undefined),
+}));
+
 describe('agentRouter.publishOrCreate', () => {
   let fetchSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(generateTrustedClientToken).mockReturnValue('trust-token');
     mockMarketSDK.headers = {};
     mockMarketSDK.agents.getAgentDetail.mockResolvedValue({
       identifier: 'existing-agent',
@@ -102,5 +110,80 @@ describe('agentRouter.publishOrCreate', () => {
     });
     expect(mockCreateAgentVersionHeader).toHaveBeenCalledWith('123');
     expect(mockMarketSDK.headers['x-lobe-owner-account-id']).toBeUndefined();
+  });
+});
+
+describe('agentRouter.getOnboardingFull Market credentials', () => {
+  const onboarding = { productivity: [{ identifier: 'agent-a' }] };
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+
+  const requestHeaders = (call: number) =>
+    (fetchSpy.mock.calls[call] as [URL, RequestInit])[1].headers as Record<string, string>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // Self-hosted: no Market trusted client configured.
+    vi.mocked(generateTrustedClientToken).mockReturnValue(undefined);
+    fetchSpy = vi.spyOn(globalThis, 'fetch' as never);
+    fetchSpy.mockImplementation(async () => new Response(JSON.stringify(onboarding)));
+  });
+
+  it('sends the browser mp_token cookie as bearer when the database has no Market token', async () => {
+    vi.mocked(readMarketAccessToken).mockResolvedValue(undefined);
+    const caller = agentRouter.createCaller({
+      cookieMarketAccessToken: 'cookie-token',
+      marketAccessToken: 'cookie-token',
+      marketAccessTokenSource: 'cookie',
+      serverDB: {},
+      userId: 'user-1',
+    } as any);
+
+    const result = await caller.getOnboardingFull({ locale: 'zh-CN' });
+
+    expect(result).toEqual(onboarding);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(requestHeaders(0).Authorization).toBe('Bearer cookie-token');
+  });
+
+  it('retries with the cookie token when Market rejects the database token with 401', async () => {
+    vi.mocked(readMarketAccessToken).mockResolvedValue('revoked-db-token');
+    fetchSpy.mockImplementationOnce(
+      async () => new Response('Missing bearer token', { status: 401, statusText: 'Unauthorized' }),
+    );
+    const resHeaders = new Headers();
+    const caller = agentRouter.createCaller({
+      cookieMarketAccessToken: 'cookie-token',
+      marketAccessToken: 'revoked-db-token',
+      marketAccessTokenSource: 'db',
+      resHeaders,
+      serverDB: {},
+      userId: 'user-1',
+    } as any);
+
+    const result = await caller.getOnboardingFull({ locale: 'zh-CN' });
+
+    expect(result).toEqual(onboarding);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(requestHeaders(0).Authorization).toBe('Bearer revoked-db-token');
+    expect(requestHeaders(1).Authorization).toBe('Bearer cookie-token');
+    expect(resHeaders.getSetCookie()).toHaveLength(0);
+  });
+
+  it('keeps the trusted-client token and sends no bearer when a trusted client is configured', async () => {
+    vi.mocked(generateTrustedClientToken).mockReturnValue('trust-token');
+    vi.mocked(readMarketAccessToken).mockResolvedValue('db-token');
+    const caller = agentRouter.createCaller({
+      cookieMarketAccessToken: 'cookie-token',
+      marketAccessToken: 'db-token',
+      marketAccessTokenSource: 'db',
+      serverDB: {},
+      userId: 'user-1',
+    } as any);
+
+    await caller.getOnboardingFull({ locale: 'zh-CN' });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(requestHeaders(0)['x-lobe-trust-token']).toBe('trust-token');
+    expect(requestHeaders(0).Authorization).toBeUndefined();
   });
 });
