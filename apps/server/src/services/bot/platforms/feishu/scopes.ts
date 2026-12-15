@@ -2,6 +2,7 @@ import { LarkApiClient, LarkApiError, type LarkAppScope } from '@lobechat/chat-a
 import { z } from 'zod';
 
 import type { ValidationError } from '../types';
+import { FEISHU_SCOPE_CATALOG } from './scopeCatalog.gen';
 
 /**
  * The tenant scopes a Feishu / Lark app needs for LobeHub's bot to work, and
@@ -75,8 +76,12 @@ export type FeishuBrand = 'feishu' | 'lark';
  * - `pending`: the app declares it, but it is not granted yet (the version
  *   that adds it is not released, or an admin has not approved it).
  * - `missing`: the app does not declare it.
+ * - `unknown`: the app does not declare it, and Lark's official scope list has no
+ *   scope by that name, so it is most likely misspelt. The console cannot add it,
+ *   so it is not linked. A scope the app declares is never `unknown`, even when
+ *   the bundled list (`scopeCatalog.gen.ts`) is older than Lark's.
  */
-export type FeishuScopeStatus = 'granted' | 'pending' | 'missing';
+export type FeishuScopeStatus = 'granted' | 'pending' | 'missing' | 'unknown';
 
 export interface FeishuScopeRow {
   /** Why LobeHub needs it; absent on a scope the bot's owner added. */
@@ -121,7 +126,7 @@ export const parseExtraScopes = (value: unknown): string[] => [
 
 const statusOf = (scope: string, declared: LarkAppScope[]): FeishuScopeStatus => {
   const entry = declared.find((item) => item.scopeName === scope && item.scopeType === 'tenant');
-  if (!entry) return 'missing';
+  if (!entry) return FEISHU_SCOPE_CATALOG.has(scope) ? 'missing' : 'unknown';
   return entry.grantStatus === 1 ? 'granted' : 'pending';
 };
 
@@ -161,6 +166,7 @@ export type FeishuScopeReport =
       pending: string[];
       rows: FeishuScopeRow[];
       status: 'read';
+      unknown: string[];
     }
   | {
       applyUrl: string | null;
@@ -220,20 +226,23 @@ export const readFeishuScopes = async ({
   }
 
   const rows = scopeRows(declared, extraScopes);
-  const missing = rows.filter((row) => row.status === 'missing').map((row) => row.scope);
-  const pending = rows.filter((row) => row.status === 'pending').map((row) => row.scope);
+  const scopesIn = (status: FeishuScopeStatus) =>
+    rows.filter((row) => row.status === status).map((row) => row.scope);
+  const missing = scopesIn('missing');
   return {
     applyUrl: missing.length > 0 ? scopeApplyUrl(brand, appId, missing) : null,
     missing,
-    pending,
+    pending: scopesIn('pending'),
     rows,
     status: 'read',
+    unknown: scopesIn('unknown'),
   };
 };
 
 /**
  * What Test Connection reports about an app that authenticated: the scopes it
- * lacks, and those it declares but that are not granted yet. A report that
+ * lacks, and those it declares but that are not granted yet, and apart from
+ * them the extra scope names Lark does not know. A report that
  * could not be read says so only when Lark refused the read for a scope.
  */
 export const scopeWarnings = (report: FeishuScopeReport): ValidationError[] => {
@@ -247,7 +256,16 @@ export const scopeWarnings = (report: FeishuScopeReport): ValidationError[] => {
     report.pending.length > 0 &&
       `declared but not granted yet (release a new app version): ${report.pending.join(', ')}`,
   ].filter((part): part is string => !!part);
-  return parts.length > 0
-    ? [{ code: 'missing_scopes', field: 'scopes', message: parts.join('; ') }]
-    : [];
+  const warnings: ValidationError[] = [];
+  if (parts.length > 0) {
+    warnings.push({ code: 'missing_scopes', field: 'scopes', message: parts.join('; ') });
+  }
+  if (report.unknown.length > 0) {
+    warnings.push({
+      code: 'unknown_scopes',
+      field: 'scopes',
+      message: `Lark has no scope with these names, check the spelling: ${report.unknown.join(', ')}`,
+    });
+  }
+  return warnings;
 };

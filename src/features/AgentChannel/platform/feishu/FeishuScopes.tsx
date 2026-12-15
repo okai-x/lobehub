@@ -17,6 +17,7 @@ const STATUS_COLOR: Record<FeishuScopeStatus, string> = {
   granted: 'success',
   missing: 'error',
   pending: 'warning',
+  unknown: 'warning',
 };
 
 /**
@@ -77,7 +78,12 @@ export const FeishuScopes = memo<PlatformSettingsFieldExtrasProps>(
         key: 'reason',
         render: (_, row) => (
           <Text fontSize={12} type={'secondary'}>
-            {row.reason ?? t('channel.feishu.scopes.customReason')}
+            {row.reason ??
+              t(
+                row.status === 'unknown'
+                  ? 'channel.feishu.scopes.unknownReason'
+                  : 'channel.feishu.scopes.customReason',
+              )}
           </Text>
         ),
         title: t('channel.feishu.scopes.column.reason'),
@@ -149,9 +155,20 @@ export const FeishuScopes = memo<PlatformSettingsFieldExtrasProps>(
           />
         )}
 
-        {data?.status === 'read' && data.missing.length === 0 && data.pending.length === 0 && (
-          <Alert showIcon title={t('channel.feishu.scopes.allGranted')} type={'success'} />
+        {data?.status === 'read' && data.unknown.length > 0 && (
+          <Alert
+            showIcon
+            title={t('channel.feishu.scopes.unknownHint', { count: data.unknown.length })}
+            type={'warning'}
+          />
         )}
+
+        {data?.status === 'read' &&
+          data.missing.length === 0 &&
+          data.pending.length === 0 &&
+          data.unknown.length === 0 && (
+            <Alert showIcon title={t('channel.feishu.scopes.allGranted')} type={'success'} />
+          )}
 
         {(data?.status === 'read' || (!data && !error)) && (
           <Table<FeishuScopeRow>

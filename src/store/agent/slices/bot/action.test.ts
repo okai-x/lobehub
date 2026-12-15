@@ -265,6 +265,7 @@ describe('bot replicas', () => {
         pending: [],
         rows: [],
         status: 'read',
+        unknown: [],
       }) as const;
 
     const useReport = (params: FeishuScopeReportParams | null) =>
