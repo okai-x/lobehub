@@ -80,6 +80,10 @@ export const FEISHU_BOT_SCOPES: readonly FeishuScopeRequirement[] = [
     reason: 'PUT /drive/v1/files/:file_token/comments/:comment_id/replies/:reply_id',
     scope: 'docs:document.comment:update',
   },
+  {
+    reason: 'POST /drive/v1/metas/batch_query (canonical document URL and title)',
+    scope: 'drive:drive.metadata:readonly',
+  },
   { reason: 'GET /wiki/v2/spaces/get_node', scope: 'wiki:wiki:readonly' },
 ];
 

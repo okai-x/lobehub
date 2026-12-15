@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { FeishuClientFactory } from './client';
+import { clearDocCommentFileUrlCache } from './docCommentFileUrl';
 
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -24,6 +25,7 @@ const createClient = (platform: 'feishu' | 'lark' = 'feishu', connectionMode = '
 
 describe('FeishuClient — doc comment threads', () => {
   afterEach(() => {
+    clearDocCommentFileUrlCache();
     vi.unstubAllGlobals();
   });
 
@@ -199,8 +201,33 @@ describe('FeishuClient — doc comment threads', () => {
     ).toBeGreaterThanOrEqual(2);
   });
 
-  it('exposes fileToken for allowlist matching, skips IM checks, and builds file links per type', async () => {
-    const fetchMock = vi.fn();
+  it('exposes fileToken for allowlist matching, skips IM checks, and resolves tenant file URLs with cache and fallback', async () => {
+    let metaCalls = 0;
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes('/auth/v3/tenant_access_token/internal')) return tokenResponse();
+      if (url.includes('/drive/v1/metas/batch_query')) {
+        metaCalls += 1;
+        const body = JSON.parse(String(init?.body));
+        const token = body.request_docs[0].doc_token;
+        if (token === 'doxcn1') {
+          return jsonResponse({
+            code: 0,
+            data: {
+              metas: [
+                {
+                  doc_token: 'doxcn1',
+                  doc_type: 'docx',
+                  url: 'https://acme.jp.larksuite.com/docx/doxcn1',
+                },
+              ],
+            },
+            msg: 'ok',
+          });
+        }
+        return jsonResponse({ code: 99_991_672, msg: 'Access denied' }, 403);
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
     vi.stubGlobal('fetch', fetchMock);
 
     const feishuClient = createClient('feishu');
@@ -226,25 +253,36 @@ describe('FeishuClient — doc comment threads', () => {
         },
       } as any),
     ).toBeUndefined();
+    expect(await feishuClient.documentCommentContext?.('feishu:group:oc_1')).toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
 
-    expect(feishuClient.documentCommentContext?.('feishu:doc:docx:doxcn1:comment:c_1')).toEqual({
+    // Real tenant URL from metas/batch_query, cached across calls for the same fileToken
+    expect(await larkClient.documentCommentContext?.('lark:doc:docx:doxcn1:comment:c_1')).toEqual({
       fileToken: 'doxcn1',
       fileType: 'docx',
-      fileUrl: 'https://feishu.cn/docx/doxcn1',
+      fileUrl: 'https://acme.jp.larksuite.com/docx/doxcn1',
     });
-    expect(feishuClient.documentCommentContext?.('feishu:doc:sheet:shtcn1:comment:c_2')).toEqual({
+    expect(await larkClient.documentCommentContext?.('lark:doc:docx:doxcn1:comment:c_2')).toEqual({
+      fileToken: 'doxcn1',
+      fileType: 'docx',
+      fileUrl: 'https://acme.jp.larksuite.com/docx/doxcn1',
+    });
+    expect(metaCalls).toBe(1);
+
+    // Fallback to default domain when metas/batch_query fails
+    expect(
+      await feishuClient.documentCommentContext?.('feishu:doc:sheet:shtcn1:comment:c_2'),
+    ).toEqual({
       fileToken: 'shtcn1',
       fileType: 'sheet',
       fileUrl: 'https://feishu.cn/sheets/shtcn1',
     });
-    expect(larkClient.documentCommentContext?.('lark:doc:bitable:bascn1:comment:c_3')).toEqual({
+    expect(
+      await larkClient.documentCommentContext?.('lark:doc:bitable:bascn1:comment:c_3'),
+    ).toEqual({
       fileToken: 'bascn1',
       fileType: 'bitable',
       fileUrl: 'https://larksuite.com/base/bascn1',
     });
-    expect(feishuClient.documentCommentContext?.('feishu:group:oc_1')).toBeUndefined();
-
-    // None of the metadata / guard checks ever called fetch
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

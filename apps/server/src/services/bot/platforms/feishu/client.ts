@@ -1,12 +1,10 @@
 import {
   createLarkAdapter,
   decodeLarkThreadId,
-  defaultLarkTenantDomain,
   deleteDocCommentReply,
   type DocCommentDeliveryMetadata,
   downloadMediaFromRawMessage,
   editDocCommentReply,
-  fileUrlFor,
   LarkApiClient,
   type LarkDocCommentRef,
   type LarkRawMessage,
@@ -52,6 +50,7 @@ import {
 import { formatUsageStats } from '../utils';
 import { isSoloBotChat } from './chatComposition';
 import { fetchFeishuConversationContext } from './conversationContext';
+import { resolveDocCommentFileUrl } from './docCommentFileUrl';
 import { FeishuWSConnection } from './gateway';
 import { resolveFeishuSenderAuthor } from './identityDirectory';
 import { readReactionIds, writeReactionIds } from './reactionTracker';
@@ -136,16 +135,18 @@ function originTriggerMessageId(messageId?: string): string | undefined {
   return getOriginMessageId({ id: trimmed }).trim() || undefined;
 }
 
-function docCommentContextFor(
+async function docCommentContextFor(
+  api: LarkApiClient,
   domain: 'lark' | 'feishu',
   platformThreadId: string,
-): BotDocumentCommentContext | undefined {
+): Promise<BotDocumentCommentContext | undefined> {
   const decoded = decodeLarkThreadId(platformThreadId, domain);
   if (decoded.kind !== 'doc-comment') return undefined;
+  const fileUrl = await resolveDocCommentFileUrl(api, domain, decoded.ref);
   return {
     fileToken: decoded.ref.fileToken,
     fileType: decoded.ref.fileType,
-    fileUrl: fileUrlFor(decoded.ref, defaultLarkTenantDomain(domain)),
+    fileUrl,
   };
 }
 
@@ -626,8 +627,8 @@ class FeishuWebhookClient implements PlatformClient {
     );
   }
 
-  documentCommentContext(platformThreadId: string): BotDocumentCommentContext | undefined {
-    return docCommentContextFor(this.domain, platformThreadId);
+  documentCommentContext(platformThreadId: string): Promise<BotDocumentCommentContext | undefined> {
+    return docCommentContextFor(this.api, this.domain, platformThreadId);
   }
 
   extractChatId(platformThreadId: string): string {
@@ -881,8 +882,8 @@ class FeishuWSClientImpl implements PlatformClient {
     );
   }
 
-  documentCommentContext(platformThreadId: string): BotDocumentCommentContext | undefined {
-    return docCommentContextFor(this.domain, platformThreadId);
+  documentCommentContext(platformThreadId: string): Promise<BotDocumentCommentContext | undefined> {
+    return docCommentContextFor(this.api, this.domain, platformThreadId);
   }
 
   extractChatId(platformThreadId: string): string {

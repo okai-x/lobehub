@@ -229,12 +229,26 @@ describe('replyMentionsUser and renderCommentReplyText', () => {
     expect(replyMentionsUser(reply, 'ou_nobody')).toBe(false);
   });
 
-  it('strips the bot mention while preserving other mentions as names and doc links', () => {
+  it('strips the bot mention while preserving other mentions as names, doc links, and newlines', () => {
     const rendered = renderCommentReplyText(reply, {
       resolveUserName: (id) => (id === 'ou_bob' ? 'Bob' : undefined),
       stripUserId: 'ou_bot',
     });
     expect(rendered).toBe('please ask @Bob about https://acme.feishu.cn/docx/dox9');
+
+    const multiline = renderCommentReplyText(
+      {
+        content: {
+          elements: [
+            { person: { user_id: 'ou_bot' }, type: 'person' },
+            { text_run: { text: ' line 1\n\n  indented line 2\nline 3' }, type: 'text_run' },
+          ],
+        },
+        replyId: 'r_ml',
+      },
+      { stripUserId: 'ou_bot' },
+    );
+    expect(multiline).toBe('line 1\n\n  indented line 2\nline 3');
   });
 });
 
@@ -248,6 +262,47 @@ describe('commentElementsFromMarkdown', () => {
       { text_run: { text: 'Summary\nOwner: Alice\nSee ' }, type: 'text_run' },
       { docs_link: { url: 'https://acme.feishu.cn/docx/dox123' }, type: 'docs_link' },
       { text_run: { text: ' for details.' }, type: 'text_run' },
+    ]);
+  });
+
+  it('preserves snake_case identifiers, __init__, paths, branch names, code fences, and lists without corruption', () => {
+    const input = [
+      '### Checklist',
+      '- Check `foo_bar_baz`, `__init__`, and `src/__tests__/my_file.ts`',
+      '- Also inspect bare foo_bar_baz, __init__, foo__bar__baz, and feat/lark_doc_comment',
+      '',
+      '```python',
+      '# keep python comment and dashes',
+      'def __init__(self, foo_bar):',
+      '    return foo_bar * 2',
+      '---',
+      '```',
+      '',
+      '1. **First item** with *emphasis*',
+      '2. __two words__ bold',
+    ].join('\n');
+
+    const chunks = commentElementsFromMarkdown(input);
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).toEqual([
+      {
+        text_run: {
+          text: [
+            'Checklist',
+            '- Check foo_bar_baz, __init__, and src/__tests__/my_file.ts',
+            '- Also inspect bare foo_bar_baz, __init__, foo__bar__baz, and feat/lark_doc_comment',
+            '',
+            '# keep python comment and dashes',
+            'def __init__(self, foo_bar):',
+            '    return foo_bar * 2',
+            '---',
+            '',
+            '1. First item with emphasis',
+            '2. two words bold',
+          ].join('\n'),
+        },
+        type: 'text_run',
+      },
     ]);
   });
 

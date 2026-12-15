@@ -48,6 +48,7 @@ Connect a Lark custom app bot to your agent. Lark is the international version o
 2. Select **"Use long connection to receive events"** (WebSocket mode)
 3. Under **"Add Events"**, add:
    - **im.message.receive_v1** — receive messages sent to the bot
+   - **drive.notice.comment_add_v1** — receive \`@\`-mentions in cloud document, spreadsheet, and Base comments
 4. Grant the required permission \`im:message\` when prompted
 5. Click **"Save"**
 
@@ -78,6 +79,8 @@ Connect a Lark custom app bot to your agent. Lark is the international version o
    - \`contact:contact.base:readonly\` and \`contact:user.base:readonly\` — resolve sender names
    - \`application:application:self_manage\` — find the app owner's Open ID for the channel form
    - \`docx:document:readonly\` — "View new docs", lets \`readDocument\` pull the text of docx documents shared into the chat. The document must ALSO be visible to the app: the owner adds the app as a collaborator (Share → add collaborator → search the app name), or the wiki space grants the app access
+   - \`docs:document.comment:read\`, \`docs:document.comment:create\`, and \`docs:document.comment:update\` — read and reply to \`@\`-mentions in cloud document, spreadsheet, and Base comments (the bot must also have access to the file; grant edit access if it should modify data)
+   - \`drive:drive.metadata:readonly\` — resolve the tenant-specific canonical URL and title for commented files
    - \`wiki:wiki:readonly\` — resolves a \`/wiki/\` link to the docx behind it
 3. Scopes for your own tools that act as the bot (for example Bitable \`base:*\` scopes for \`lark-cli\`) are not needed by LobeHub: add them in the app, and list them under **Extra scopes** on the channel's Connect tab so the check covers them. Scopes that need review take effect only after a new app version is released
 

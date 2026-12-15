@@ -115,7 +115,7 @@ export async function executeWithCallback(
     opts.botContext?.platformThreadId?.split(':')[1] === 'group';
   const documentComment =
     opts.botContext?.platformThreadId && opts.client?.documentCommentContext
-      ? opts.client.documentCommentContext(opts.botContext.platformThreadId)
+      ? await opts.client.documentCommentContext(opts.botContext.platformThreadId)
       : undefined;
   const botPlatformContext: BotPlatformContext | undefined = platformDef
     ? {

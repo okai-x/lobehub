@@ -368,7 +368,9 @@ export interface PlatformClient {
    * thread rather than an IM chat, return its file metadata so the agent
    * prompt can describe the surface accurately.
    */
-  documentCommentContext?: (platformThreadId: string) => BotDocumentCommentContext | undefined;
+  documentCommentContext?: (
+    platformThreadId: string,
+  ) => BotDocumentCommentContext | undefined | Promise<BotDocumentCommentContext | undefined>;
 
   /**
    * Ensure the triggering user is a member of the platform thread the bot

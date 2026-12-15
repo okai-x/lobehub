@@ -60,6 +60,7 @@ describe('FEISHU_BOT_SCOPES', () => {
         'docs:document.comment:read',
         'docs:document.comment:create',
         'docs:document.comment:update',
+        'drive:drive.metadata:readonly',
       ]),
     );
   });
@@ -84,6 +85,26 @@ describe('FEISHU_BOT_SCOPES', () => {
       const imported = JSON.parse(block!) as { scopes: { tenant: string[]; user: string[] } };
       expect(imported.scopes.tenant).toEqual([...REQUIRED].sort());
       expect(imported.scopes.user).toEqual([]);
+    },
+  );
+
+  it.each(['bot-feishu.ts', 'bot-lark.ts'])(
+    'stays in sync with builtin skill reference packages/builtin-skills/src/lobehub/references/%s',
+    (file) => {
+      const refContent = readFileSync(
+        path.resolve(
+          __dirname,
+          '../../../../../../../packages/builtin-skills/src/lobehub/references',
+          file,
+        ),
+        'utf8',
+      );
+      for (const scope of REQUIRED) {
+        expect(refContent).toContain(scope);
+      }
+      for (const event of AGENT_BOT_APP_ADDONS.events.items.tenant) {
+        expect(refContent).toContain(event);
+      }
     },
   );
 });

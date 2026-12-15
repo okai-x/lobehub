@@ -278,6 +278,7 @@ export const renderCommentReplyText = (
   },
 ): string => {
   const parts: string[] = [];
+  let strippedMention = false;
 
   for (const el of reply.content.elements) {
     switch (el.type) {
@@ -292,7 +293,10 @@ export const renderCommentReplyText = (
       case 'person': {
         const userId = el.person.user_id;
         if (!userId) break;
-        if (options?.stripUserId && userId === options.stripUserId) break;
+        if (options?.stripUserId && userId === options.stripUserId) {
+          strippedMention = true;
+          break;
+        }
         const resolved = options?.resolveUserName?.(userId)?.trim();
         const label = resolved
           ? resolved.startsWith('@')
@@ -305,10 +309,14 @@ export const renderCommentReplyText = (
     }
   }
 
-  return parts
-    .join('')
-    .replaceAll(/\s{2,}/g, ' ')
-    .trim();
+  let text = parts.join('').replaceAll('\r\n', '\n');
+  if (strippedMention) {
+    // Collapse double horizontal spaces left where a mention was stripped
+    // without disturbing newlines or code indentation on subsequent lines.
+    text = text.replaceAll(/^[ \t]+/gm, (ws, offset: number) => (offset === 0 ? '' : ws));
+    text = text.replaceAll(/([^ \t\n])[ \t]{2,}(?=[^ \t\n])/g, '$1 ');
+  }
+  return text.trim();
 };
 
 // ------------------------------------------------------------------
@@ -316,16 +324,22 @@ export const renderCommentReplyText = (
 // ------------------------------------------------------------------
 
 const URL_SCAN_RE = /https?:\/\/[^\s"'<>)\]]+/g;
+const FENCED_CODE_RE = /```[^\n]*\n([\S\s]*?)```/g;
+const INLINE_CODE_RE = /`([^`\n]+)`/g;
 
-const flattenMarkdownForComment = (markdown: string): string =>
-  markdown
-    .replaceAll('\r\n', '\n')
-    // Fenced code blocks → plain code body
-    .replaceAll(/```[^\n]*\n([\S\s]*?)```/g, (_, code: string) => code.trimEnd())
+const flattenProseSegment = (segment: string): string => {
+  const inlineCodeSpans: string[] = [];
+  const withPlaceholders = segment.replaceAll(INLINE_CODE_RE, (_, code: string) => {
+    const idx = inlineCodeSpans.length;
+    inlineCodeSpans.push(code);
+    return `\uE000CODE${idx}\uE001`;
+  });
+
+  const flattened = withPlaceholders
     // Headings → plain line
-    .replaceAll(/^#{1,6}\s+/gm, '')
+    .replaceAll(/^#{1,6}[ \t]+/gm, '')
     // Blockquotes → plain line
-    .replaceAll(/^>\s?/gm, '')
+    .replaceAll(/^>[ \t]?/gm, '')
     // Images ![alt](url) → alt or url
     .replaceAll(
       /!\[([^\]]*)\]\(([^)]+)\)/g,
@@ -337,16 +351,48 @@ const flattenMarkdownForComment = (markdown: string): string =>
       const trimmedUrl = url.trim();
       return trimmedLabel === trimmedUrl ? trimmedUrl : `${trimmedLabel} (${trimmedUrl})`;
     })
-    // Inline code / bold / italic / strikethrough
-    .replaceAll(/`([^`\n]+)`/g, '$1')
-    .replaceAll(/\*\*([^*]+)\*\*/g, '$1')
-    .replaceAll(/__([^_]+)__/g, '$1')
-    .replaceAll(/~~([^~]+)~~/g, '$1')
-    .replaceAll(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/g, '$1$2')
+    // Bold **text** (non-greedy within a line)
+    .replaceAll(/(?<!\\)\*\*([^\n*]+?)\*\*/g, '$1')
+    // Bold __text__ only when containing whitespace and bounded away from identifiers
+    // so `__init__`, `foo__bar__baz`, and `src/__tests__/a_b.ts` are never corrupted.
+    .replaceAll(/(?<![\w\\])__([^_\n]*\s[^_\n]*?)__(?!\w)/g, '$1')
+    // Strikethrough ~~text~~
+    .replaceAll(/(?<!\\)~~([^\n~]+?)~~/g, '$1')
+    // Italic *text* bounded away from word characters and multiplication/bullets
+    .replaceAll(/(?<![\w*\\])\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*(?![\w*])/g, '$1')
     // Horizontal rules
-    .replaceAll(/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/gm, '')
+    .replaceAll(/^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*$/gm, '');
+
+  return flattened.replaceAll(/\uE000CODE(\d+)\uE001/g, (_, idx: string) => {
+    return inlineCodeSpans[Number(idx)] ?? '';
+  });
+};
+
+const flattenMarkdownForComment = (markdown: string): string => {
+  const normalized = markdown.replaceAll('\r\n', '\n');
+  const output: string[] = [];
+  let cursor = 0;
+
+  // Preserve fenced code block contents verbatim (removing only fence lines)
+  // so comments, `#`, `*`, `_`, `---`, and indentation inside code survive intact.
+  for (const match of normalized.matchAll(FENCED_CODE_RE)) {
+    const start = match.index ?? 0;
+    if (start > cursor) {
+      output.push(flattenProseSegment(normalized.slice(cursor, start)));
+    }
+    output.push(match[1].replace(/\n$/, ''));
+    cursor = start + match[0].length;
+  }
+
+  if (cursor < normalized.length) {
+    output.push(flattenProseSegment(normalized.slice(cursor)));
+  }
+
+  return output
+    .join('')
     .replaceAll(/\n{3,}/g, '\n\n')
     .trim();
+};
 
 const splitPlainText = (text: string, maxChars: number): string[] => {
   if (text.length <= maxChars) return text ? [text] : [];

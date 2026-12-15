@@ -176,6 +176,46 @@ describe('LarkApiClient — Drive comment endpoints', () => {
     },
   );
 
+  it('getFileMeta calls POST /drive/v1/metas/batch_query with with_url=true and returns tenant URL', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(tokenResponse())
+      .mockResolvedValueOnce(
+        jsonResponse({
+          code: 0,
+          data: {
+            metas: [
+              {
+                doc_token: 'doxcnJP',
+                doc_type: 'docx',
+                title: 'Infra Runbook',
+                url: 'https://acme.jp.larksuite.com/docx/doxcnJP',
+              },
+            ],
+          },
+          msg: 'ok',
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const api = new LarkApiClient('cli_app', 'secret', 'lark');
+    const meta = await api.getFileMeta({ fileToken: 'doxcnJP', fileType: 'docx' });
+
+    expect(meta).toEqual({
+      docToken: 'doxcnJP',
+      docType: 'docx',
+      title: 'Infra Runbook',
+      url: 'https://acme.jp.larksuite.com/docx/doxcnJP',
+    });
+    const [url, init] = fetchMock.mock.calls[1];
+    expect(url).toBe('https://open.larksuite.com/open-apis/drive/v1/metas/batch_query');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({
+      request_docs: [{ doc_token: 'doxcnJP', doc_type: 'docx' }],
+      with_url: true,
+    });
+  });
+
   it('createWholeComment posts a new whole-document comment and returns commentId + replyId', async () => {
     const fetchMock = vi
       .fn()

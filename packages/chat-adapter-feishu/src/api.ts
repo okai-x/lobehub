@@ -545,6 +545,37 @@ export class LarkApiClient {
   // ------------------------------------------------------------------
 
   /**
+   * Fetch Drive file metadata (including the tenant-specific canonical URL and
+   * title) via `POST /drive/v1/metas/batch_query` with `with_url=true`.
+   * Requires `drive:drive.metadata:readonly` on the app.
+   *
+   * @see https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/drive-v1/meta/batch_query
+   */
+  async getFileMeta(
+    ref: Pick<LarkDocCommentRef, 'fileToken' | 'fileType'>,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ docToken: string; docType: string; title?: string; url?: string } | null> {
+    const data = await this.call(
+      'POST',
+      '/drive/v1/metas/batch_query',
+      {
+        request_docs: [{ doc_token: ref.fileToken, doc_type: ref.fileType }],
+        with_url: true,
+      },
+      options?.signal,
+    );
+    const metas = Array.isArray(data.data?.metas) ? data.data.metas : [];
+    const meta = metas.find((entry: any) => entry?.doc_token === ref.fileToken) ?? metas[0];
+    if (!meta) return null;
+    return {
+      docToken: typeof meta.doc_token === 'string' ? meta.doc_token : ref.fileToken,
+      docType: typeof meta.doc_type === 'string' ? meta.doc_type : ref.fileType,
+      title: typeof meta.title === 'string' && meta.title ? meta.title : undefined,
+      url: typeof meta.url === 'string' && meta.url ? meta.url : undefined,
+    };
+  }
+
+  /**
    * Fetch all replies in a cloud document / sheet / Base comment thread.
    *
    * @see https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/drive-v1/file-comment-reply/list

@@ -104,6 +104,8 @@ const ATTACHMENTS_TOOL_ID = 'lobe-attachments';
 const AGENT_DOCUMENTS_TOOL_ID = 'lobe-agent-documents';
 /** `SkillsIdentifier` from `@lobechat/builtin-tool-skills`, inlined for the same reason */
 const SKILLS_TOOL_ID = 'builtin-skills';
+/** `MessageIdentifier` from `@lobechat/builtin-tool-message`, inlined for the same reason */
+const MESSAGE_TOOL_ID = 'lobe-message';
 
 /**
  * MessagesEngine - High-level message processing engine
@@ -322,6 +324,25 @@ export class MessagesEngine {
       toolIds.includes(SKILLS_TOOL_ID) &&
       (!skillsManifest || skillsManifest.api.some((api) => api.name === 'activateSkill')) &&
       !!canUseFC(model, provider);
+    // Same gate for platform document comments: only promise `lobe-message` `readDocument`
+    // when the final tool set exposes that API on an FC-capable model.
+    const messageManifest = toolsConfig?.manifests?.find(
+      (manifest) => manifest.identifier === MESSAGE_TOOL_ID,
+    );
+    const canReadPlatformDocument =
+      toolIds.includes(MESSAGE_TOOL_ID) &&
+      (!messageManifest || messageManifest.api.some((api) => api.name === 'readDocument')) &&
+      !!canUseFC(model, provider);
+    const resolvedBotPlatformContext = botPlatformContext?.documentComment
+      ? {
+          ...botPlatformContext,
+          documentComment: {
+            ...botPlatformContext.documentComment,
+            documentReadMode: (canReadPlatformDocument ? 'lobe-message' : 'none') as
+              'lobe-message' | 'none',
+          },
+        }
+      : botPlatformContext;
     const injectedActivatedSkills =
       isAgentMode && (skillsConfig?.enabledSkills?.length ?? 0) > 0
         ? selectActivatedSkills(skillsConfig?.enabledSkills)
@@ -402,8 +423,8 @@ export class MessagesEngine {
       new EvalContextSystemInjector({ enabled: !!evalContext?.envPrompt, evalContext }),
       // Bot platform context (formatting instructions for non-Markdown platforms)
       new BotPlatformContextInjector({
-        context: botPlatformContext,
-        enabled: !!botPlatformContext,
+        context: resolvedBotPlatformContext,
+        enabled: !!resolvedBotPlatformContext,
       }),
       // System date
       new SystemDateProvider({ enabled: isSystemDateEnabled, now: evalClock, timezone }),

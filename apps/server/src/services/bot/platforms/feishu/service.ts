@@ -687,12 +687,23 @@ export class FeishuMessageService implements MessageRuntimeService {
     };
   };
 
+  private assertNotDocCommentMessageOp(op: string, messageId: string): void {
+    const bound = this.decodeBoundThread();
+    if (bound?.kind === 'doc-comment' || messageId.trim().startsWith('whole:')) {
+      throw new Error(
+        `Cannot call IM ${op} on a document comment thread (messageId="${messageId}"). Document comment replies are managed automatically.`,
+      );
+    }
+  }
+
   editMessage = async (params: EditMessageParams): Promise<EditMessageState> => {
+    this.assertNotDocCommentMessageOp('editMessage', params.messageId);
     await this.api.editMessage(params.messageId, params.content);
     return { messageId: params.messageId, success: true };
   };
 
   deleteMessage = async (params: DeleteMessageParams): Promise<DeleteMessageState> => {
+    this.assertNotDocCommentMessageOp('deleteMessage', params.messageId);
     await this.api.deleteMessage(params.messageId);
     return { messageId: params.messageId, success: true };
   };
@@ -704,6 +715,7 @@ export class FeishuMessageService implements MessageRuntimeService {
   // ==================== Reactions ====================
 
   reactToMessage = async (params: ReactToMessageParams): Promise<ReactToMessageState> => {
+    this.assertNotDocCommentMessageOp('reactToMessage', params.messageId);
     // The tool schema asks for unicode because every other platform takes it;
     // Feishu takes a named `emoji_type` (see `./reactionEmoji`). Unlike the
     // bridge's fire-and-forget progress reactions, a tool call must not fail
