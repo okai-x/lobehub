@@ -1,7 +1,10 @@
+import type { BotDocumentCommentContext } from '@lobechat/prompts';
 import type { Chat, Message } from 'chat';
 
 import type { LobeChatDatabase } from '@/database/type';
 import type { AttachmentSource } from '@/server/services/aiAgent/ingestAttachment';
+
+import type { BotReplyLocale } from './const';
 
 // ============================================================================
 // Bot Platform Core Types
@@ -361,6 +364,15 @@ export interface PlatformClient {
   readonly decidesReplyOpening?: boolean;
 
   /**
+   * When `platformThreadId` addresses a cloud document / sheet / Base comment
+   * thread rather than an IM chat, return its file metadata so the agent
+   * prompt can describe the surface accurately.
+   */
+  documentCommentContext?: (
+    platformThreadId: string,
+  ) => BotDocumentCommentContext | undefined | Promise<BotDocumentCommentContext | undefined>;
+
+  /**
    * Ensure the triggering user is a member of the platform thread the bot
    * replies in, so the platform pushes them a notification and surfaces the
    * thread in their client.
@@ -512,6 +524,16 @@ export interface PlatformClient {
 
   /** Parse a composite message ID into the platform-native format. */
   parseMessageId: (compositeId: string) => string | number;
+
+  /**
+   * For conversations with neither reactions nor typing indicators (e.g.
+   * Feishu/Lark cloud document comment threads), return the localized
+   * placeholder text to post immediately and later edit into the final reply.
+   */
+  progressPlaceholder?: (
+    platformThreadId: string,
+    replyLocale: BotReplyLocale,
+  ) => string | undefined;
 
   /**
    * Re-register the platform webhook with the current credentials.

@@ -12,6 +12,8 @@ export interface BotPlatformContext {
   canReadHistory?: boolean;
   /** Identifiers of the conversation this run replies in (`lobe-message` args). */
   currentChannel?: BotPlatformInfo['currentChannel'];
+  /** Cloud document / sheet / Base comment thread context (see `formatBotPlatformContext`). */
+  documentComment?: BotPlatformInfo['documentComment'];
   /** The bot woke on its own because a message falls within its duties (see `formatBotPlatformContext`). */
   duty?: BotPlatformInfo['duty'];
   /** The bot woke in its follow-up window (see `formatBotPlatformContext`). */

@@ -146,12 +146,16 @@ describe('LarkAdapter', () => {
       expect(decoded).toEqual({ chatId: 'oc_team', chatType: 'group', platform: 'feishu' });
     });
 
-    it('should treat unrecognized middle segment as part of legacy chatId', () => {
-      // `lark:weird:oc_x` — `weird` is not a known chat type, fall back to
-      // legacy 2-segment decoding so anything in the tail (incl. extra colons)
-      // becomes the chat ID.
-      const decoded = adapter.decodeThreadId('lark:weird:oc_x');
-      expect(decoded).toEqual({ chatId: 'weird:oc_x', platform: 'lark' });
+    it('should reject unrecognized multi-segment thread ID shapes instead of treating them as legacy chat IDs', () => {
+      expect(() => adapter.decodeThreadId('lark:weird:oc_x')).toThrow(
+        /Unknown Lark thread ID shape/,
+      );
+      expect(() => adapter.decodeThreadId('feishu:doc:bogus:tok:comment:c1')).toThrow(
+        /Invalid Lark doc-comment thread ID/,
+      );
+      expect(() => adapter.decodeThreadId('feishu:doc:docx:tok')).toThrow(
+        /Invalid Lark doc-comment thread ID/,
+      );
     });
 
     it('should fallback for bare chat ID', () => {

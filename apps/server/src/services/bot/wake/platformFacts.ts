@@ -67,6 +67,17 @@ export const resolveChannelKeys = (
 
   if (isLarkPlatform(platform)) {
     const decoded = decodeLarkThreadId(platformThreadId, platform);
+    if (decoded.kind === 'doc-comment') {
+      const { commentId, fileToken, fileType } = decoded.ref;
+      const channelSegment = `${platform}:doc:${fileType}:${fileToken}`;
+      const threadSegment = `${channelSegment}:comment:${commentId}`;
+
+      return {
+        channelKey: `${base}:${channelSegment}`,
+        ids: [channelSegment, fileToken, commentId],
+        threadKey: `${base}:${threadSegment}`,
+      };
+    }
     const channelSegment = decoded.chatType
       ? `${platform}:${decoded.chatType}:${decoded.chatId}`
       : `${platform}:${decoded.chatId}`;
@@ -133,6 +144,12 @@ export const resolveConversationLogKeys = (
 
   if (isLarkPlatform(platform)) {
     const decoded = decodeLarkThreadId(platformThreadId, platform);
+    if (decoded.kind === 'doc-comment') {
+      const { commentId, fileToken, fileType } = decoded.ref;
+      const channel = `${platform}:doc:${fileType}:${fileToken}`;
+
+      return [channel, `${channel}:comment:${commentId}`];
+    }
     const channel = decoded.chatType
       ? `${platform}:${decoded.chatType}:${decoded.chatId}`
       : `${platform}:${decoded.chatId}`;

@@ -113,10 +113,15 @@ export async function executeWithCallback(
     'groupMessagesAddressedOnly' in platformDef &&
     !!platformDef.groupMessagesAddressedOnly &&
     opts.botContext?.platformThreadId?.split(':')[1] === 'group';
+  const documentComment =
+    opts.botContext?.platformThreadId && opts.client?.documentCommentContext
+      ? await opts.client.documentCommentContext(opts.botContext.platformThreadId)
+      : undefined;
   const botPlatformContext: BotPlatformContext | undefined = platformDef
     ? {
-        canReadHistory,
+        canReadHistory: documentComment ? false : canReadHistory,
         ...(currentChannel && { currentChannel }),
+        ...(documentComment && { documentComment }),
         platformName: platformDef.name,
         ...(seesOnlyAddressedMessages && { seesOnlyAddressedMessages }),
         supportsMarkdown: platformDef.supportsMarkdown !== false,
@@ -130,7 +135,12 @@ export async function executeWithCallback(
   // `progressMessage` so downstream hooks post the final reply fresh instead
   // of editing the placeholder.
   const supportsMessageEdit = platformDef?.supportsMessageEdit !== false;
-  const postProcessingMessage = shouldPostProcessingMessage(opts.botSettings);
+  const forcedPlaceholder =
+    opts.botContext?.platformThreadId && opts.client?.progressPlaceholder
+      ? opts.client.progressPlaceholder(opts.botContext.platformThreadId, opts.replyLocale)
+      : undefined;
+  const postProcessingMessage =
+    Boolean(forcedPlaceholder) || shouldPostProcessingMessage(opts.botSettings);
 
   const {
     agentId,
@@ -157,7 +167,13 @@ export async function executeWithCallback(
   // context; re-injecting prior sessions every turn just burns tokens and
   // competes with the live history. Scoped to the channel via
   // `platformThreadId`; best-effort — never block the reply.
-  if (botPlatformContext && !canReadHistory && !topicId && botContext?.platformThreadId) {
+  if (
+    botPlatformContext &&
+    !canReadHistory &&
+    !documentComment &&
+    !topicId &&
+    botContext?.platformThreadId
+  ) {
     try {
       botPlatformContext.recentChannelHistory = await buildRecentChannelHistory(
         deps.db,
@@ -299,7 +315,7 @@ export async function executeWithCallback(
       await safeSideEffect(() => thread.startTyping(), 'startTyping (executeWithWebhooks)');
       try {
         progressMessage = await thread.post(
-          renderStart(userMessage.text, { lng: replyLocale, timezone }),
+          forcedPlaceholder ?? renderStart(userMessage.text, { lng: replyLocale, timezone }),
         );
       } catch (error) {
         log('executeWithWebhooks: failed to post initial placeholder message: %O', error);

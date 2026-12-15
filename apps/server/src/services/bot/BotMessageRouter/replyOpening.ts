@@ -86,7 +86,7 @@ export interface ReplyOpeningResult {
 export interface ReplyOpeningDeps {
   /** The bot's own platform id, so its earlier lines read as its own. */
   applicationId: string;
-  client: Pick<PlatformClient, 'decidesReplyOpening' | 'getReplyTargets'>;
+  client: Pick<PlatformClient, 'decidesReplyOpening' | 'getReplyTargets' | 'progressPlaceholder'>;
   /** The bot's wake switch (on unless `botWakeDisabled`): the bot decides only while it is on. */
   decides: boolean;
   /**
@@ -230,6 +230,9 @@ export const createReplyOpening = (deps: ReplyOpeningDeps): ReplyOpeningService 
 
   const open = async (input: OpenReplyInput): Promise<ReplyOpeningResult> => {
     const { legacyOpensThread = false, message, thread, wakeKind } = input;
+    if (client.progressPlaceholder?.(thread.id, 'en-US')) {
+      return { release: noop };
+    }
     const targets = client.getReplyTargets?.(thread.id, message);
 
     if (!(await decidesPlacement())) {

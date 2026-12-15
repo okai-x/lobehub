@@ -141,6 +141,20 @@ describe('resolveChannelKeys', () => {
     ]);
   });
 
+  it('splits Feishu / Lark doc-comment threads into document channelKey + comment threadKey', () => {
+    const keys = resolveChannelKeys('feishu', 'app', 'feishu:doc:docx:doxcn1:comment:c_9');
+
+    expect(keys).toEqual({
+      channelKey: 'feishu:app:feishu:doc:docx:doxcn1',
+      ids: ['feishu:doc:docx:doxcn1', 'doxcn1', 'c_9'],
+      threadKey: 'feishu:app:feishu:doc:docx:doxcn1:comment:c_9',
+    });
+    expect(wakeStateKeys(keys)).toEqual([
+      'feishu:app:feishu:doc:docx:doxcn1',
+      'feishu:app:feishu:doc:docx:doxcn1:comment:c_9',
+    ]);
+  });
+
   it('keeps two bots in one channel apart', () => {
     expect(resolveChannelKeys('discord', 'a', 'discord:g:c').channelKey).not.toBe(
       resolveChannelKeys('discord', 'b', 'discord:g:c').channelKey,
@@ -158,6 +172,8 @@ describe('hasConversationLog', () => {
     ['feishu', 'feishu:group:oc_1:thread:omt_1:om_root', true],
     ['lark', 'lark:group:oc_1:thread:omt_1:om_root', true],
     ['feishu', 'feishu:p2p:oc_1', false],
+    ['feishu', 'feishu:doc:docx:doxcn1:comment:c_1', false],
+    ['lark', 'lark:doc:sheet:shtcn1:comment:c_2', false],
     // A legacy id cannot tell a group from a direct message.
     ['feishu', 'feishu:oc_1', false],
     ['telegram', 'telegram:-100', false],
@@ -176,6 +192,10 @@ describe('hasConversationLog', () => {
     expect(resolveConversationLogKey('lark', 'lark:group:oc_1:thread:omt_1:om_root')).toBe(
       'lark:group:oc_1:thread:omt_1',
     );
+    expect(resolveConversationLogKeys('feishu', 'feishu:doc:docx:doxcn1:comment:c_9')).toEqual([
+      'feishu:doc:docx:doxcn1',
+      'feishu:doc:docx:doxcn1:comment:c_9',
+    ]);
   });
 });
 

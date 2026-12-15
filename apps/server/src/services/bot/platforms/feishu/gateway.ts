@@ -41,8 +41,12 @@ export class FeishuWSConnection {
 
     const eventDispatcher = new lark.EventDispatcher({});
 
-    // Register handler for incoming messages
+    // Register handlers for incoming messages and cloud document / sheet / Base comments
     eventDispatcher.register({
+      'drive.notice.comment_add_v1': async (data: any) => {
+        log('Received drive.notice.comment_add_v1 event');
+        await this.forwardEvent('drive.notice.comment_add_v1', data);
+      },
       'im.message.receive_v1': async (data: any) => {
         log('Received im.message.receive_v1 event');
         await this.forwardEvent('im.message.receive_v1', data);

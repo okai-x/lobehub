@@ -30,7 +30,7 @@ export interface LarkDocLink {
   url: string;
 }
 
-const DOC_HOST_PATTERN = String.raw`[\w-]+(?:\.[\w-]+)*\.(?:feishu\.cn|larksuite\.com|larkoffice\.com|feishu\.net)`;
+const DOC_HOST_PATTERN = String.raw`(?:[\w-]+\.)*(?:feishu\.cn|larksuite\.com|larkoffice\.com|feishu\.net)`;
 
 /**
  * Path segments Feishu uses for cloud documents. `docs` is the legacy

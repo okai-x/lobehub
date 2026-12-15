@@ -149,6 +149,10 @@ function renderProgressHeader(
 
 export const renderStart = getExtremeAck;
 
+export function renderWorkingPlaceholder(lng?: BotReplyLocale): string {
+  return getSystemStrings(lng).workingOnIt;
+}
+
 // ==================== 2. LLM Generating ====================
 
 /**
@@ -319,6 +323,7 @@ type SystemStrings = {
   senderRejected: string;
   stoppedDefault: string;
   toolsCallingHeader: (count: number, time: string) => string;
+  workingOnIt: string;
 };
 
 const SYSTEM_STRINGS: Partial<Record<BotReplyLocale, SystemStrings>> = {
@@ -458,6 +463,7 @@ const SYSTEM_STRINGS: Partial<Record<BotReplyLocale, SystemStrings>> = {
       "Sorry, you aren't authorized to interact with this bot. Please contact the bot's owner if you need access.",
     stoppedDefault: 'Execution stopped.',
     toolsCallingHeader: (count, time) => `> total **${count}** tools calling ${time}\n\n`,
+    workingOnIt: 'Working on it…',
   },
   'zh-CN': {
     cmdApproveDisabled: '该机器人未启用配对审批模式。',
@@ -583,6 +589,7 @@ const SYSTEM_STRINGS: Partial<Record<BotReplyLocale, SystemStrings>> = {
     senderRejected: '抱歉，您没有与该机器人交互的权限。如需访问请联系机器人管理员。',
     stoppedDefault: '执行已停止。',
     toolsCallingHeader: (count, time) => `> 共 **${count}** 次工具调用 ${time}\n\n`,
+    workingOnIt: '处理中…',
   },
 };
 

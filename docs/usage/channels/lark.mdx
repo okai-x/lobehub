@@ -114,7 +114,11 @@ The following steps cover creating an enterprise app from scratch. For an existi
         "application:application:self_manage",
         "contact:contact.base:readonly",
         "contact:user.base:readonly",
+        "docs:document.comment:create",
+        "docs:document.comment:read",
+        "docs:document.comment:update",
         "docx:document:readonly",
+        "drive:drive.metadata:readonly",
         "im:chat:readonly",
         "im:message",
         "im:message.group_at_msg:readonly",
@@ -185,13 +189,18 @@ Complete this step for either connection mode. Without an event subscription, th
   - **WebSocket (recommended)** — Select **Use long connection to receive events** and save. Make sure the channel configuration has already been saved in LobeHub and the bot remains connected. No public Request URL is required.
   - **Webhook** — Select **Send events to developer server**, paste the **Event Subscription URL** copied from LobeHub into the **Request URL** field, and let the platform verify the endpoint.
 
-  ### Add the Message Event
+  ### Add the Message and Comment Events
 
-  Add the following event:
+  Add the following events:
 
   - `im.message.receive_v1` — Triggered when a message is received
+  - `drive.notice.comment_add_v1` — Triggered when the bot is `@`-mentioned in a cloud document, spreadsheet, or Base comment
 
-  This allows your app to receive messages and forward them to LobeHub.
+  This allows your app to receive messages and document comments and forward them to LobeHub.
+
+  <Callout type={'info'}>
+    To answer `@`-mentions in cloud documents, spreadsheets, or Base comments, make sure the bot has access to the file (add the app as a collaborator or grant space/folder access; grant edit access if you want the bot to modify data).
+  </Callout>
 
   ![](/blog/assets313dfd5108d6fade542c846a87e2aa5a.webp)
 

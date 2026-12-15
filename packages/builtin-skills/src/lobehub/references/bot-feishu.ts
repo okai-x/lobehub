@@ -48,6 +48,7 @@ Connect a Feishu custom app bot to your agent.
 2. Select **"使用长连接接收事件"** (Use long connection to receive events)
 3. Under **"添加事件"** (Add Events), add:
    - **im.message.receive_v1** — receive messages sent to the bot
+   - **drive.notice.comment_add_v1** — receive \`@\`-mentions in cloud document, spreadsheet, and Base comments
 4. Grant required permissions when prompted:
    - \`im:message\` — read and send messages
 5. Click **"保存"** (Save)
@@ -69,13 +70,19 @@ Connect a Feishu custom app bot to your agent.
 ### Step 6: Add Required Permissions
 
 1. In the left sidebar, click **"权限管理"** (Permission Management)
-2. Search and add:
-   - \`im:message\` — receive and send messages
-   - \`im:message.group_at_msg\` — receive @bot messages in groups (if needed)
-   - \`im:message:readonly\` — read chat history (needed for \`readMessages\`)
-   - \`im:message.group_msg\` — 「获取群组中所有消息」, read **group** chat history; required *in addition to* \`im:message:readonly\`, otherwise history reads in groups fail with \`230027 权限不足\`. Search 权限管理 by the Chinese name — the console does not match on the code. It is 免审, but the app must be re-published (创建版本 → 发布) before it takes effect. Do NOT confuse it with \`im:message.group_msg.include_bot:read\`（获取群组中用户和机器人发送的消息）, which governs the receive-message event, not history reads
+2. Add (or paste via **Batch Import**; this matches what LobeHub calls with and what the channel's Connect tab checks):
+   - \`im:message\` — send, reply, edit, recall, read, and react to messages; download message files
+   - \`im:message.p2p_msg:readonly\` — receive direct messages
+   - \`im:message.group_at_msg:readonly\` — receive @bot mentions in groups
+   - \`im:message.group_msg\` — 「获取群组中所有消息」, read **group** chat history (needed for \`readMessages\`; history reads in groups fail with \`230027 权限不足\` without it) and receive group messages that do not @ the bot. Search 权限管理 by the Chinese name — the console does not match on the code. It is 免审, but the app must be re-published (创建版本 → 发布) before it takes effect. Do NOT confuse it with \`im:message.group_msg.include_bot:read\`（获取群组中用户和机器人发送的消息）, which governs the receive-message event, not history reads
+   - \`im:resource\` — upload images and files the bot sends
+   - \`im:chat:readonly\` — read chat info and the member list
+   - \`contact:contact.base:readonly\` and \`contact:user.base:readonly\` — resolve sender names
+   - \`application:application:self_manage\` — find the app owner's Open ID for the channel form
    - \`docx:document:readonly\` — 「查看新版文档」, lets \`readDocument\` pull the text of docx documents (智能纪要 / meeting minutes, specs) shared into the chat. The document must ALSO be visible to the app: sharing it into a group the bot is in is not enough — the owner adds the app as a collaborator (文档「分享」→ 添加协作者 → 搜索应用名), or the knowledge space grants the app access
-   - \`wiki:wiki:readonly\` — only if users share \`/wiki/\` links; resolves a wiki page to the docx behind it
+   - \`docs:document.comment:read\`, \`docs:document.comment:create\`, and \`docs:document.comment:update\` — read and reply to \`@\`-mentions in cloud document, spreadsheet, and Base comments (the bot must also have access to the file; grant edit access if it should modify data)
+   - \`drive:drive.metadata:readonly\` — resolve the tenant-specific canonical URL and title for commented files
+   - \`wiki:wiki:readonly\` — resolves a \`/wiki/\` link to the docx behind it
 3. Publish the app (see Step 7) for permissions to take effect
 
 ### Step 7: Publish the App

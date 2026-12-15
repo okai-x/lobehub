@@ -14,161 +14,61 @@ import type {
 } from 'chat';
 import { Message, parseMarkdown } from 'chat';
 
-import { isLarkRosterPermissionError, LarkApiClient, larkErrorCode } from './api';
+import { LarkApiClient } from './api';
 import { decryptLarkEvent } from './crypto';
+import {
+  deleteDocCommentReply,
+  type DocCommentDeliveryMetadata,
+  editDocCommentReply,
+  encodeDocCommentThreadId,
+  type LarkCommentReply,
+  parseDocCommentEvent,
+  postDocCommentReply,
+  renderCommentReplyText,
+  replyMentionsUser,
+} from './docComment';
 import { LarkFormatConverter } from './format-converter';
 import { extractMediaMetadata } from './media';
 import {
   type LarkWireMention,
   type LarkWireMessage,
-  parseLarkMentions,
   type ProjectedLarkMessage,
   projectLarkRestMessage,
   projectLarkWebhookMessage,
 } from './messageProjection';
 import { toFeishuEmojiType } from './reactionEmoji';
+import { BoundedTtlCache, LarkSenderDirectory } from './senderDirectory';
+import { decodeLarkThreadId, encodeLarkThreadId } from './threadId';
 import { replyLarkText, selectLarkThreadReplyTarget } from './threadReply';
 import type {
   LarkAdapterConfig,
   LarkMessageBody,
+  LarkMessageEvent,
   LarkRawMessage,
   LarkThreadId,
   LarkWebhookPayload,
 } from './types';
 
 export { downloadMediaFromRawMessage, extractMediaMetadata } from './media';
+export { decodeLarkThreadId, encodeLarkThreadId } from './threadId';
 
-type CachedSenderEntry = { kind: 'name'; name: string } | { kind: 'out_of_scope' };
+const commentTimestampMs = (ts?: number): number => {
+  if (!ts || !Number.isFinite(ts)) return Date.now();
+  return ts < 1e12 ? ts * 1000 : ts;
+};
 
-interface CachedChatRoster {
-  denied?: boolean;
-  fetchedPages: number;
-  hasMore: boolean;
-  members: Map<string, string>;
-  pageToken?: string;
-}
-
-class BoundedTtlCache<V> {
-  private readonly entries = new Map<string, { expireAt: number; value: V }>();
-
-  constructor(private readonly maxEntries: number) {}
-
-  get(key: string, now = Date.now()): V | undefined {
-    const entry = this.entries.get(key);
-    if (!entry) return undefined;
-    if (entry.expireAt <= now) {
-      this.entries.delete(key);
-      return undefined;
-    }
-    return entry.value;
-  }
-
-  set(key: string, value: V, ttlMs: number, now = Date.now()): void {
-    this.entries.delete(key);
-    if (this.entries.size >= this.maxEntries) {
-      const oldest = this.entries.keys().next().value;
-      if (oldest !== undefined) this.entries.delete(oldest);
-    }
-    this.entries.set(key, { expireAt: now + ttlMs, value });
-  }
-}
-
-/**
- * Encode a Lark/Feishu thread ID with optional inline chat type and topic thread.
- *
- *   - `lark:p2p:oc_xxx`                              single chat (DM with bot)
- *   - `lark:group:oc_xxx`                            flat group chat (including inline quote-replies)
- *   - `lark:group:oc_xxx:thread:omt_xxx:om_root`     Lark topic thread (Topic Group or Reply-in-Thread)
- *   - `lark:group:oc_xxx:thread:omt_xxx`             5-segment thread ID when root message ID is absent
- *   - `lark:oc_xxx`                                  legacy / unknown chat type
- *
- * Encoding the chat type into the threadId itself lets the sync `isDM` the
- * Chat SDK requires be a pure function of its argument, matching the pattern
- * Discord uses (`discord:guildId:channelId:...`, isDM = `guildId === '@me'`)
- * and Slack uses (channel ID prefix `D`).
- */
-export function encodeLarkThreadId(data: LarkThreadId): string {
-  const larkThreadId = data.threadId?.trim();
-  const rootMessageId = data.rootMessageId?.trim();
-  if (data.chatType !== 'p2p' && larkThreadId) {
-    return rootMessageId
-      ? `${data.platform}:group:${data.chatId}:thread:${larkThreadId}:${rootMessageId}`
-      : `${data.platform}:group:${data.chatId}:thread:${larkThreadId}`;
-  }
-  if (data.chatType === 'p2p' || data.chatType === 'group') {
-    return `${data.platform}:${data.chatType}:${data.chatId}`;
-  }
-  return `${data.platform}:${data.chatId}`;
-}
-
-/**
- * Decode a Lark/Feishu thread ID. Accepts:
- * - 6-segment `<platform>:group:<chatId>:thread:<threadId>:<rootMessageId>`
- * - 5-segment `<platform>:group:<chatId>:thread:<threadId>`
- * - 3-segment `<platform>:<chatType>:<chatId>`
- * - legacy 2-segment `<platform>:<chatId>`
- *
- * Exported as a standalone helper so the server-side bot platform clients
- * (which extract `chatId` / thread routing metadata for outbound API calls)
- * share a single source of truth with the adapter.
- */
-export function decodeLarkThreadId(
-  threadId: string,
-  defaultPlatform: 'lark' | 'feishu' = 'lark',
-): LarkThreadId {
-  const colonIdx = threadId.indexOf(':');
-  if (colonIdx === -1) {
-    return { chatId: threadId, platform: defaultPlatform };
-  }
-  const prefix = threadId.slice(0, colonIdx);
-  const rest = threadId.slice(colonIdx + 1);
-  const platform = prefix === 'lark' || prefix === 'feishu' ? prefix : defaultPlatform;
-
-  // Structured formats start with a recognized chat type (`p2p` or `group`).
-  // Otherwise treat the whole tail as the chat ID (legacy 2-segment format)
-  // so old persisted IDs still decode.
-  const nextColon = rest.indexOf(':');
-  if (nextColon !== -1) {
-    const maybeType = rest.slice(0, nextColon);
-    const afterType = rest.slice(nextColon + 1);
-    if (maybeType === 'p2p') {
-      return {
-        chatId: afterType,
-        chatType: 'p2p',
-        platform,
-      };
-    }
-    if (maybeType === 'group') {
-      const threadMarker = ':thread:';
-      const threadIdx = afterType.indexOf(threadMarker);
-      if (threadIdx > 0) {
-        const chatId = afterType.slice(0, threadIdx);
-        const threadRest = afterType.slice(threadIdx + threadMarker.length);
-        const rootColon = threadRest.indexOf(':');
-        const larkThreadId = (
-          rootColon === -1 ? threadRest : threadRest.slice(0, rootColon)
-        ).trim();
-        const rootMessageId = rootColon === -1 ? '' : threadRest.slice(rootColon + 1).trim();
-        if (larkThreadId) {
-          return {
-            chatId,
-            chatType: 'group',
-            platform,
-            ...(rootMessageId ? { rootMessageId } : {}),
-            threadId: larkThreadId,
-          };
-        }
-      }
-      return {
-        chatId: afterType,
-        chatType: 'group',
-        platform,
-      };
-    }
-  }
-
-  return { chatId: rest, platform };
-}
+const syntheticDocCommentRaw = (
+  fileToken: string,
+  messageId: string,
+  text: string,
+  createTimeMs = Date.now(),
+): LarkRawMessage => ({
+  chat_id: fileToken,
+  content: JSON.stringify({ text }),
+  create_time: String(createTimeMs),
+  message_id: messageId,
+  message_type: 'doc_comment',
+});
 
 export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
   readonly name: string;
@@ -178,14 +78,11 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
   private readonly verificationToken?: string;
   private readonly platform: 'lark' | 'feishu';
   private readonly formatConverter: LarkFormatConverter;
-  private readonly resolveMemberNameHook?: (
-    chatId: string,
-    openId: string,
-  ) => Promise<string | undefined>;
   private readonly resolveUserNameHook?: (
     openId: string,
     chatId?: string,
   ) => Promise<string | undefined>;
+  private readonly senderDirectory: LarkSenderDirectory;
   private _userName: string;
   private _botDisplayName?: string;
   private _botUserId?: string;
@@ -194,25 +91,14 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
   private chat!: ChatInstance;
   private logger!: Logger;
   private static readonly BOT_INFO_RETRY_COOLDOWN_MS = 30_000;
-  private static readonly CHAT_ROSTER_MAX_ENTRIES = 200;
-  private static readonly CHAT_ROSTER_MAX_PAGES = 2;
-  private static readonly CHAT_ROSTER_PAGE_SIZE = 100;
-  private static readonly CONTACT_LOOKUP_CONCURRENCY = 4;
   private static readonly LATEST_THREAD_MESSAGE_MAX_ENTRIES = 500;
   private static readonly LATEST_THREAD_MESSAGE_TTL_MS = 30 * 60_000;
-  private static readonly SENDER_NAME_MAX_ENTRIES = 1000;
-  private static readonly SENDER_NAME_TTL_MS = 10 * 60_000;
   private latestLiveThreadMessageCache = new BoundedTtlCache<string>(
     LarkAdapter.LATEST_THREAD_MESSAGE_MAX_ENTRIES,
   );
-  private senderNameCache = new BoundedTtlCache<CachedSenderEntry>(
-    LarkAdapter.SENDER_NAME_MAX_ENTRIES,
+  private docCommentDeliveryCache = new BoundedTtlCache<Partial<DocCommentDeliveryMetadata>>(
+    LarkAdapter.LATEST_THREAD_MESSAGE_MAX_ENTRIES,
   );
-  private contactPermissionDeniedUntil = 0;
-  private chatRosterCache = new BoundedTtlCache<CachedChatRoster>(
-    LarkAdapter.CHAT_ROSTER_MAX_ENTRIES,
-  );
-  private chatRosterInflight = new Map<string, Promise<void>>();
 
   get userName(): string {
     return this._userName;
@@ -247,8 +133,13 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     this.api = new LarkApiClient(config.appId, config.appSecret, this.platform);
     this.encryptKey = config.encryptKey;
     this.verificationToken = config.verificationToken;
-    this.resolveMemberNameHook = config.resolveMemberName;
     this.resolveUserNameHook = config.resolveUserName;
+    this.senderDirectory = new LarkSenderDirectory({
+      api: this.api,
+      getBotUserId: () => this._botUserId,
+      resolveMemberName: config.resolveMemberName,
+      resolveUserName: config.resolveUserName,
+    });
     this.formatConverter = new LarkFormatConverter();
     // Keep a synthetic per-app handle instead of overwriting with `botInfo.app_name`
     // so Chat SDK's text-based `@<userName>` mention detector never false-wakes on
@@ -316,13 +207,16 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
       return Response.json({ challenge: body.challenge });
     }
 
-    // Only handle message events
+    // Route supported events
     const eventType = body.header?.event_type;
+    if (eventType === 'drive.notice.comment_add_v1') {
+      return this.ingestDocCommentEvent(body.event, options);
+    }
     if (eventType !== 'im.message.receive_v1') {
       return Response.json({ ok: true });
     }
 
-    const event = body.event;
+    const event = body.event as LarkMessageEvent | undefined;
     const message = event?.message;
     const sender = event?.sender;
 
@@ -392,6 +286,16 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
   ): Promise<RawMessage<LarkRawMessage>> {
     const decoded = this.decodeThreadId(threadId);
     const text = this.formatConverter.renderPostable(message);
+    if (decoded.kind === 'doc-comment') {
+      const hint = this.docCommentDeliveryCache.get(threadId);
+      const { messageId, meta } = await postDocCommentReply(this.api, decoded.ref, text, hint);
+      this.docCommentDeliveryCache.set(threadId, meta, LarkAdapter.LATEST_THREAD_MESSAGE_TTL_MS);
+      return {
+        id: messageId,
+        raw: syntheticDocCommentRaw(decoded.ref.fileToken, messageId, text),
+        threadId,
+      };
+    }
     const cachedLiveMessageId = decoded.threadId
       ? this.latestLiveThreadMessageCache.get(decoded.threadId)
       : undefined;
@@ -416,7 +320,16 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     messageId: string,
     message: AdapterPostableMessage,
   ): Promise<RawMessage<LarkRawMessage>> {
+    const decoded = this.decodeThreadId(threadId);
     const text = this.formatConverter.renderPostable(message);
+    if (decoded.kind === 'doc-comment') {
+      await editDocCommentReply(this.api, decoded.ref, messageId, text);
+      return {
+        id: messageId,
+        raw: syntheticDocCommentRaw(decoded.ref.fileToken, messageId, text),
+        threadId,
+      };
+    }
     const { raw } = await this.api.editMessage(messageId, text);
 
     return {
@@ -426,7 +339,12 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     };
   }
 
-  async deleteMessage(_threadId: string, messageId: string): Promise<void> {
+  async deleteMessage(threadId: string, messageId: string): Promise<void> {
+    const decoded = this.decodeThreadId(threadId);
+    if (decoded.kind === 'doc-comment') {
+      await deleteDocCommentReply(this.api, decoded.ref, messageId);
+      return;
+    }
     await this.api.deleteMessage(messageId);
   }
 
@@ -434,7 +352,11 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     threadId: string,
     options?: FetchOptions,
   ): Promise<FetchResult<LarkRawMessage>> {
-    const { chatId, chatType, threadId: larkThreadId } = this.decodeThreadId(threadId);
+    const decoded = this.decodeThreadId(threadId);
+    if (decoded.kind === 'doc-comment') {
+      return this.fetchDocCommentMessages(threadId, decoded.ref, options);
+    }
+    const { chatId, chatType, threadId: larkThreadId } = decoded;
 
     // `backward` (the default) means "the most recent messages", but Feishu's
     // own default sort is ascending — left alone, the first page would be the
@@ -465,7 +387,7 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     }
 
     if (humanOpenIds.size > 0) {
-      await this.resolveSenderNamesBatch(humanOpenIds, chatId, chatType);
+      await this.senderDirectory.resolveBatch(humanOpenIds, chatId, chatType);
     }
 
     const messages = result.items.map((item: any) => this.parseMessage(item, threadId));
@@ -478,7 +400,16 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
   }
 
   async fetchThread(threadId: string): Promise<ThreadInfo> {
-    const { chatId } = this.decodeThreadId(threadId);
+    const decoded = this.decodeThreadId(threadId);
+    if (decoded.kind === 'doc-comment') {
+      return {
+        channelId: threadId,
+        id: threadId,
+        isDM: false,
+        metadata: { ref: decoded.ref },
+      };
+    }
+    const { chatId } = decoded;
 
     try {
       const info = await this.api.getChatInfo(chatId);
@@ -574,10 +505,11 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
   // ------------------------------------------------------------------
 
   async addReaction(
-    _threadId: string,
+    threadId: string,
     messageId: string,
     emoji: EmojiValue | string,
   ): Promise<void> {
+    if (this.decodeThreadId(threadId).kind === 'doc-comment') return;
     const emojiType = this.toEmojiType(emoji);
     if (!emojiType) {
       this.logger.warn('No Lark emoji_type for reaction %s, skipping', String(emoji));
@@ -629,7 +561,9 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
   }
 
   isDM(threadId: string): boolean {
-    const { chatId, chatType } = this.decodeThreadId(threadId);
+    const decoded = this.decodeThreadId(threadId);
+    if (decoded.kind === 'doc-comment') return false;
+    const { chatId, chatType } = decoded;
     // New 3-segment threadIds carry the type inline — pure-function path.
     if (chatType !== undefined) return chatType === 'p2p';
     // Legacy 2-segment threadId — fall back to the per-process P2P set
@@ -648,6 +582,205 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
   // ------------------------------------------------------------------
   // Private helpers
   // ------------------------------------------------------------------
+
+  private async ingestDocCommentEvent(
+    rawEvent: unknown,
+    options?: WebhookOptions,
+  ): Promise<Response> {
+    const parsed = parseDocCommentEvent(rawEvent);
+    if (!parsed) return Response.json({ ok: true });
+    if (parsed.fromUserType === 'bot') return Response.json({ ok: true });
+
+    if (!this._botUserId) {
+      await this.loadBotInfo();
+    }
+    if (this._botUserId && parsed.fromOpenId === this._botUserId) {
+      return Response.json({ ok: true });
+    }
+
+    let replies: LarkCommentReply[];
+    try {
+      replies = await this.api.listCommentReplies(parsed.ref);
+    } catch (error) {
+      this.logger?.warn?.(
+        'Failed to list comment replies for %s:%s:%s: %s',
+        parsed.ref.fileType,
+        parsed.ref.fileToken,
+        parsed.ref.commentId,
+        String(error),
+      );
+      return Response.json({ ok: true });
+    }
+
+    const triggerReply = parsed.replyId
+      ? (replies.find((reply) => reply.replyId === parsed.replyId) ?? replies.at(-1))
+      : replies.at(-1);
+    if (!triggerReply) return Response.json({ ok: true });
+
+    if (this._botUserId && triggerReply.userId === this._botUserId) {
+      return Response.json({ ok: true });
+    }
+
+    // `is_mentioned` is unreliable on Drive comment notices; check `person`
+    // elements against our own open_id when known, falling back to `is_mentioned`.
+    const mentioned = this._botUserId
+      ? replyMentionsUser(triggerReply, this._botUserId)
+      : parsed.isMentioned === true;
+    if (!mentioned) return Response.json({ ok: true });
+
+    const threadId = encodeDocCommentThreadId(this.platform, parsed.ref);
+    const existingHint = this.docCommentDeliveryCache.get(threadId);
+    this.docCommentDeliveryCache.set(
+      threadId,
+      { ...existingHint, mentionOpenId: parsed.fromOpenId },
+      LarkAdapter.LATEST_THREAD_MESSAGE_TTL_MS,
+    );
+
+    const messageId = parsed.replyId || triggerReply.replyId || parsed.ref.commentId;
+    const messageFactory = () =>
+      this.buildDocCommentMessage(
+        threadId,
+        parsed.ref.fileToken,
+        messageId,
+        parsed.fromOpenId,
+        triggerReply,
+      );
+
+    this.chat.processMessage(this, threadId, messageFactory, options);
+    return Response.json({ ok: true });
+  }
+
+  private async buildDocCommentMessage(
+    threadId: string,
+    fileToken: string,
+    messageId: string,
+    authorOpenId: string,
+    reply: LarkCommentReply,
+  ): Promise<Message<LarkRawMessage>> {
+    const openIds = new Set<string>();
+    if (authorOpenId.startsWith('ou_')) openIds.add(authorOpenId);
+    for (const el of reply.content.elements) {
+      if (
+        el.type === 'person' &&
+        el.person.user_id &&
+        el.person.user_id !== this._botUserId &&
+        el.person.user_id.startsWith('ou_')
+      ) {
+        openIds.add(el.person.user_id);
+      }
+    }
+    if (openIds.size > 0) {
+      await this.senderDirectory.resolveBatch(openIds);
+    }
+
+    const text = renderCommentReplyText(reply, {
+      resolveUserName: (id) => this.senderDirectory.lookupCached(id),
+      stripUserId: this._botUserId,
+    });
+    const isMe = Boolean(this._botUserId && authorOpenId === this._botUserId);
+    const displayName = isMe
+      ? this._botDisplayName || 'Bot'
+      : this.senderDirectory.lookupCached(authorOpenId) || authorOpenId || 'Unknown';
+    const createTimeMs = commentTimestampMs(reply.createTime);
+
+    return new Message({
+      attachments: [],
+      author: {
+        fullName: displayName,
+        isBot: isMe,
+        isMe,
+        userId: authorOpenId || 'unknown',
+        userName: displayName,
+      },
+      formatted: parseMarkdown(text),
+      id: messageId,
+      isMention: true,
+      metadata: {
+        dateSent: new Date(createTimeMs),
+        edited: false,
+      },
+      raw: syntheticDocCommentRaw(fileToken, messageId, text, createTimeMs),
+      text,
+      threadId,
+    });
+  }
+
+  private async fetchDocCommentMessages(
+    threadId: string,
+    ref: {
+      commentId: string;
+      fileToken: string;
+      fileType: 'doc' | 'docx' | 'sheet' | 'bitable' | 'slides' | 'file';
+    },
+    options?: FetchOptions,
+  ): Promise<FetchResult<LarkRawMessage>> {
+    const replies = await this.api.listCommentReplies(ref);
+    const limit = options?.limit;
+    const sliced =
+      limit && replies.length > limit
+        ? options?.direction === 'forward'
+          ? replies.slice(0, limit)
+          : replies.slice(-limit)
+        : replies;
+
+    const openIds = new Set<string>();
+    for (const reply of sliced) {
+      if (reply.userId?.startsWith('ou_') && reply.userId !== this._botUserId) {
+        openIds.add(reply.userId);
+      }
+      for (const el of reply.content.elements) {
+        if (
+          el.type === 'person' &&
+          el.person.user_id.startsWith('ou_') &&
+          el.person.user_id !== this._botUserId
+        ) {
+          openIds.add(el.person.user_id);
+        }
+      }
+    }
+    if (openIds.size > 0) {
+      await this.senderDirectory.resolveBatch(openIds);
+    }
+
+    const messages = sliced.map((reply) => {
+      const authorId = reply.userId || 'unknown';
+      const isMe = Boolean(this._botUserId && authorId === this._botUserId);
+      const displayName = isMe
+        ? this._botDisplayName || 'Bot'
+        : this.senderDirectory.lookupCached(authorId) || authorId;
+      const text = renderCommentReplyText(reply, {
+        resolveUserName: (id) => this.senderDirectory.lookupCached(id),
+      });
+      const createTimeMs = commentTimestampMs(reply.createTime);
+      return new Message({
+        attachments: [],
+        author: {
+          fullName: displayName,
+          isBot: isMe,
+          isMe,
+          userId: authorId,
+          userName: displayName,
+        },
+        formatted: parseMarkdown(text),
+        id: reply.replyId || ref.commentId,
+        isMention: this._botUserId ? replyMentionsUser(reply, this._botUserId) : false,
+        metadata: {
+          dateSent: new Date(createTimeMs),
+          edited: false,
+        },
+        raw: syntheticDocCommentRaw(
+          ref.fileToken,
+          reply.replyId || ref.commentId,
+          text,
+          createTimeMs,
+        ),
+        text,
+        threadId,
+      });
+    });
+
+    return { messages, nextCursor: undefined };
+  }
 
   private async loadBotInfo(): Promise<void> {
     if (this._botUserId) return;
@@ -717,7 +850,7 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
       };
     }
 
-    const cachedName = senderId ? this.lookupCachedSenderName(senderId, chatId) : undefined;
+    const cachedName = senderId ? this.senderDirectory.lookupCached(senderId, chatId) : undefined;
     const displayName = cachedName || senderId || 'Unknown';
     const resolvedUserId = senderId || 'unknown';
 
@@ -731,29 +864,7 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
   }
 
   private harvestMentionNames(mentions?: readonly LarkWireMention[]): void {
-    const now = Date.now();
-    for (const mention of parseLarkMentions(mentions)) {
-      if (!mention.openId || !mention.name) continue;
-      if (this._botUserId && mention.openId === this._botUserId) continue;
-      this.senderNameCache.set(
-        mention.openId,
-        { kind: 'name', name: mention.name },
-        LarkAdapter.SENDER_NAME_TTL_MS,
-        now,
-      );
-    }
-  }
-
-  private lookupCachedSenderName(openId: string, chatId?: string): string | undefined {
-    const now = Date.now();
-    const cached = this.senderNameCache.get(openId, now);
-    if (cached?.kind === 'name') return cached.name;
-    if (chatId) {
-      const roster = this.chatRosterCache.get(chatId, now);
-      const fromRoster = roster && !roster.denied ? roster.members.get(openId) : undefined;
-      if (fromRoster) return fromRoster;
-    }
-    return undefined;
+    this.senderDirectory.harvestMentions(mentions);
   }
 
   private recordLiveThreadMessage(
@@ -829,261 +940,12 @@ export class LarkAdapter implements Adapter<LarkThreadId, LarkRawMessage> {
     });
   }
 
-  private async resolveSenderNamesBatch(
-    openIds: ReadonlySet<string>,
-    chatId?: string,
-    chatType?: string,
-  ): Promise<void> {
-    if (openIds.size === 0) return;
-
-    const now = Date.now();
-    const unresolved = new Set<string>();
-    for (const openId of openIds) {
-      const cached = this.senderNameCache.get(openId, now);
-      if (cached?.kind === 'name') continue;
-      unresolved.add(openId);
-    }
-    if (unresolved.size === 0) return;
-
-    // Always consult the cached/fetched group chat-member roster BEFORE
-    // Contact `getUserInfo` whenever `chatId` is available on a non-P2P chat.
-    const isGroupChat = Boolean(chatId) && chatType !== 'p2p';
-    if (isGroupChat && chatId) {
-      await this.populateChatRoster(chatId, unresolved);
-    }
-
-    const remaining: string[] = [];
-    const afterRosterNow = Date.now();
-    for (const openId of unresolved) {
-      const cached = this.senderNameCache.get(openId, afterRosterNow);
-      if (cached?.kind === 'name') continue;
-      if (
-        cached?.kind === 'out_of_scope' &&
-        !this.resolveUserNameHook &&
-        !this.resolveMemberNameHook
-      ) {
-        continue;
-      }
-      remaining.push(openId);
-    }
-    if (remaining.length === 0) return;
-
-    const hasHooks = Boolean(this.resolveUserNameHook || this.resolveMemberNameHook);
-
-    // Probe the first unresolved open_id before fanning out: if Contact lookup
-    // trips 99991672 (app-wide permission denial), skip all remaining lookups
-    // immediately (1 request total instead of up to 50).
-    const [first, ...rest] = remaining;
-    await this.resolveViaHooksOrContact(first, chatId);
-
-    if (rest.length === 0) return;
-    if (!hasHooks && Date.now() < this.contactPermissionDeniedUntil) return;
-
-    let cursor = 0;
-    const workerCount = Math.min(LarkAdapter.CONTACT_LOOKUP_CONCURRENCY, rest.length);
-    await Promise.all(
-      Array.from({ length: workerCount }, async () => {
-        while (cursor < rest.length) {
-          const openId = rest[cursor++];
-          if (!hasHooks && Date.now() < this.contactPermissionDeniedUntil) return;
-          await this.resolveViaHooksOrContact(openId, chatId);
-        }
-      }),
-    );
-  }
-
-  private async resolveSenderName(
+  private resolveSenderName(
     openId: string,
     chatId?: string,
     chatType?: string,
   ): Promise<string | undefined> {
-    const now = Date.now();
-    const cached = this.senderNameCache.get(openId, now);
-    if (cached?.kind === 'name') return cached.name;
-
-    const hookName = await this.resolveViaHooks(openId, chatId);
-    if (hookName) return hookName;
-
-    const isGroupChat = Boolean(chatId) && chatType !== 'p2p';
-    if (isGroupChat && chatId) {
-      await this.populateChatRoster(chatId, new Set([openId]));
-      const fromRoster = this.senderNameCache.get(openId);
-      if (fromRoster?.kind === 'name') return fromRoster.name;
-    }
-
-    return this.resolveContactName(openId);
-  }
-
-  private async resolveViaHooks(openId: string, chatId?: string): Promise<string | undefined> {
-    if (this.resolveUserNameHook) {
-      try {
-        const name = await this.resolveUserNameHook(openId, chatId);
-        if (name) {
-          this.senderNameCache.set(openId, { kind: 'name', name }, LarkAdapter.SENDER_NAME_TTL_MS);
-          return name;
-        }
-      } catch (error) {
-        console.error('[adapter-lark] resolveUserName hook failed:', error);
-      }
-    }
-
-    if (chatId && this.resolveMemberNameHook) {
-      try {
-        const name = await this.resolveMemberNameHook(chatId, openId);
-        if (name) {
-          this.senderNameCache.set(openId, { kind: 'name', name }, LarkAdapter.SENDER_NAME_TTL_MS);
-          return name;
-        }
-      } catch (error) {
-        console.error('[adapter-lark] resolveMemberName hook failed:', error);
-      }
-    }
-
-    return undefined;
-  }
-
-  private async resolveViaHooksOrContact(
-    openId: string,
-    chatId?: string,
-  ): Promise<string | undefined> {
-    const hookName = await this.resolveViaHooks(openId, chatId);
-    if (hookName) return hookName;
-    return this.resolveContactName(openId);
-  }
-
-  private async resolveContactName(openId: string): Promise<string | undefined> {
-    const now = Date.now();
-    const cached = this.senderNameCache.get(openId, now);
-    if (cached?.kind === 'name') return cached.name;
-    if (cached?.kind === 'out_of_scope') return undefined;
-    if (now < this.contactPermissionDeniedUntil) return undefined;
-
-    try {
-      const info = await this.api.getUserInfo(openId);
-      if (info?.name) {
-        this.senderNameCache.set(
-          openId,
-          { kind: 'name', name: info.name },
-          LarkAdapter.SENDER_NAME_TTL_MS,
-        );
-        return info.name;
-      }
-    } catch (err) {
-      const code = larkErrorCode(err);
-      const msg = String(err);
-      if (code === 99_991_672 || msg.includes('Access denied')) {
-        this.contactPermissionDeniedUntil = Date.now() + LarkAdapter.SENDER_NAME_TTL_MS;
-        console.warn(
-          '[adapter-lark] contact user lookup paused for 10m: missing contact permission',
-        );
-      } else if (code === 41_050) {
-        this.senderNameCache.set(openId, { kind: 'out_of_scope' }, LarkAdapter.SENDER_NAME_TTL_MS);
-      }
-    }
-
-    return undefined;
-  }
-
-  private async populateChatRoster(
-    chatId: string,
-    neededOpenIds: ReadonlySet<string>,
-  ): Promise<void> {
-    if (neededOpenIds.size === 0 || typeof this.api.listChatMembers !== 'function') return;
-
-    const copyMatchedToSenderCache = (roster: CachedChatRoster): Set<string> => {
-      const now = Date.now();
-      const remaining = new Set<string>();
-      for (const openId of neededOpenIds) {
-        const hit = this.senderNameCache.get(openId, now);
-        if (hit?.kind === 'name') continue;
-        const memberName = roster.members.get(openId);
-        if (memberName) {
-          this.senderNameCache.set(
-            openId,
-            { kind: 'name', name: memberName },
-            LarkAdapter.SENDER_NAME_TTL_MS,
-            now,
-          );
-        } else {
-          remaining.add(openId);
-        }
-      }
-      return remaining;
-    };
-
-    while (true) {
-      const inflight = this.chatRosterInflight.get(chatId);
-      if (inflight) {
-        await inflight;
-      }
-
-      const current = this.chatRosterCache.get(chatId);
-      if (current?.denied) return;
-
-      const remaining = current ? copyMatchedToSenderCache(current) : neededOpenIds;
-      if (remaining.size === 0) return;
-
-      const canFetchMore =
-        !current ||
-        (current.hasMore &&
-          current.fetchedPages < LarkAdapter.CHAT_ROSTER_MAX_PAGES &&
-          Boolean(current.pageToken));
-      if (!canFetchMore) return;
-
-      if (this.chatRosterInflight.has(chatId)) continue;
-
-      const previousPages = current?.fetchedPages ?? 0;
-      const pageToken = current?.pageToken;
-      const task = (async () => {
-        const base: CachedChatRoster = current ?? {
-          fetchedPages: 0,
-          hasMore: false,
-          members: new Map<string, string>(),
-        };
-        try {
-          const page = await this.api.listChatMembers(chatId, {
-            pageSize: LarkAdapter.CHAT_ROSTER_PAGE_SIZE,
-            pageToken,
-          });
-          for (const item of page.items) {
-            if (item?.member_id && item?.name) {
-              base.members.set(item.member_id, item.name);
-            }
-          }
-          base.fetchedPages += 1;
-          base.hasMore = Boolean(page.hasMore && page.pageToken);
-          base.pageToken = page.pageToken;
-          this.chatRosterCache.set(chatId, base, LarkAdapter.SENDER_NAME_TTL_MS);
-        } catch (err) {
-          if (isLarkRosterPermissionError(err)) {
-            this.chatRosterCache.set(
-              chatId,
-              {
-                denied: true,
-                fetchedPages: base.fetchedPages,
-                hasMore: false,
-                members: base.members,
-              },
-              LarkAdapter.SENDER_NAME_TTL_MS,
-            );
-          } else {
-            console.error(`[adapter-lark] listChatMembers failed for chat=${chatId}:`, err);
-          }
-        } finally {
-          this.chatRosterInflight.delete(chatId);
-        }
-      })();
-
-      this.chatRosterInflight.set(chatId, task);
-      await task;
-
-      const after = this.chatRosterCache.get(chatId);
-      if (!after) return;
-      if (!after.denied) {
-        copyMatchedToSenderCache(after);
-      }
-      if (after.denied || after.fetchedPages === previousPages) return;
-    }
+    return this.senderDirectory.resolveOne(openId, chatId, chatType);
   }
 
   /**
