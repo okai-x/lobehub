@@ -239,6 +239,18 @@ const isAgentSystemRoleAppliedById =
   };
 
 /**
+ * Whether LobeHub library skills reach the agent: every LobeHub agent, and
+ * Claude Code heterogeneous agents (whose enabled skills sync to
+ * `<workingDir>/.claude/skills/`). Mirrors the server sync gate.
+ */
+const isAgentSkillsSupportedById =
+  (agentId: string) =>
+  (s: AgentStoreState): boolean => {
+    const provider = getAgencyConfigById(agentId)(s)?.heterogeneousProvider;
+    return !provider || provider.type === 'claude-code';
+  };
+
+/**
  * Whether a shared agent is exempt from the share model-provider restriction
  * (a Claude Code / Codex agent) — by agentId. Mirrors the server check.
  */
@@ -290,6 +302,7 @@ export const agentByIdSelectors = {
   isAgentHostedById,
   isAgentNotFoundById,
   isAgentShareModelRestrictionExemptById,
+  isAgentSkillsSupportedById,
   isAgentSystemRoleAppliedById,
   isWorkspaceAgentById,
 };

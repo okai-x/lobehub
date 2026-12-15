@@ -33,7 +33,6 @@ import { AgentShareModel } from '@/database/models/agentShare';
 import { ChatGroupModel } from '@/database/models/chatGroup';
 import { ConnectorModel } from '@/database/models/connector';
 import { ConnectorToolModel } from '@/database/models/connectorTool';
-import { DeviceModel } from '@/database/models/device';
 import { MessageModel } from '@/database/models/message';
 import { PluginModel } from '@/database/models/plugin';
 import { TaskModel } from '@/database/models/task';
@@ -91,6 +90,7 @@ import { releaseUnstartedRunSlot, type RunSlotClaim } from './pipeline/runSlot';
 import { scheduleAgentRun } from './pipeline/scheduleAgentRun';
 import { runWithTopicStart, type TopicStartDeps } from './pipeline/topicStart';
 import { bindTopicWorkingDirectory } from './pipeline/topicWorkingDirectory';
+import { resolveDeviceWorkspaceId } from './resolveDeviceWorkspaceId';
 import { resolveAgentSenderFromOperation } from './sourceAttribution';
 import { startQueuedFollowUp } from './steerQueue';
 import { injectQueuedFollowUp } from './steerQueue/inject';
@@ -332,16 +332,8 @@ export class AiAgentService {
    * `workspace:<id>` principal. Returns undefined for a personal device (or no
    * workspace context), keeping the personal path byte-identical.
    */
-  private async resolveDeviceWorkspaceId(
-    deviceId: string | undefined,
-  ): Promise<string | undefined> {
-    if (!deviceId || !this.workspaceId) return undefined;
-    const row = await new DeviceModel(
-      this.db,
-      this.userId,
-      this.workspaceId,
-    ).findWorkspaceDeviceById(deviceId);
-    return row ? this.workspaceId : undefined;
+  private resolveDeviceWorkspaceId(deviceId: string | undefined): Promise<string | undefined> {
+    return resolveDeviceWorkspaceId(this.db, this.userId, this.workspaceId, deviceId);
   }
 
   /**

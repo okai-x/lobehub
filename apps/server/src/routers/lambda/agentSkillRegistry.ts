@@ -6,6 +6,7 @@ import { withScopedPermission } from '@/business/server/trpc-middlewares/rbacPer
 import { wsCompatProcedure } from '@/business/server/trpc-middlewares/workspaceAuth';
 import { router } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
+import { scheduleAgentsSyncByIds } from '@/server/services/heteroSkillSync/schedule';
 import { SkillRegistryError, SkillRegistryService } from '@/server/services/skillRegistry';
 import { createSkillAuthoringService } from '@/server/services/skillRegistry/skillAuthoring';
 
@@ -86,9 +87,16 @@ export const agentSkillRegistryRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const { operationId, ...params } = input;
-      return ctx.agentSkills
+      const created = await ctx.agentSkills
         .createSkill({ ...params, origin: agentOrigin(input.agentId, operationId) })
         .catch(handleRegistryError);
+      scheduleAgentsSyncByIds(
+        ctx.serverDB,
+        ctx.userId,
+        [input.agentId],
+        ctx.workspaceId ?? undefined,
+      );
+      return created;
     }),
 
   getSkill: procedure
@@ -119,8 +127,15 @@ export const agentSkillRegistryRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const { operationId, ...params } = input;
-      return ctx.agentSkills
+      const updated = await ctx.agentSkills
         .updateSkill({ ...params, origin: agentOrigin(input.agentId, operationId) })
         .catch(handleRegistryError);
+      scheduleAgentsSyncByIds(
+        ctx.serverDB,
+        ctx.userId,
+        [input.agentId],
+        ctx.workspaceId ?? undefined,
+      );
+      return updated;
     }),
 });

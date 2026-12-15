@@ -52,7 +52,7 @@ const toModes = (rows: { agentId: string; mode: ExplicitMode }[]) =>
 
 const EMPTY_AGENTS: SidebarAgentItem[] = [];
 
-/** My own LobeHub assistants; external runtimes and other people's agents are left out. */
+/** My own LobeHub and Claude Code assistants; other external runtimes and other people's agents are left out. */
 export const useMyAgentCandidates = (enabled: boolean) => {
   const isLogin = useUserStore(authSelectors.isLogin);
   const userId = useUserStore(userProfileSelectors.userId);
@@ -65,7 +65,7 @@ export const useMyAgentCandidates = (enabled: boolean) => {
       (enabled ? homeAgentListSelectors.allAgents(s) : EMPTY_AGENTS).filter(
         (item) =>
           item.type === 'agent' &&
-          !item.heterogeneousType &&
+          (!item.heterogeneousType || item.heterogeneousType === 'claude-code') &&
           (!item.userId || item.userId === userId),
       ),
     ),
@@ -117,8 +117,9 @@ export const useSkillAgentStatus = (identifier: string, enabled: boolean) => {
  * A skill sits in an agent's `plugins` list: `pinned` is on, `disabled` is
  * off, and removing it drops the entry. The server answers which agents carry
  * it in one query and applies every write atomically on its side, so no agent's
- * full config is loaded here. Only my own LobeHub assistants count; external
- * runtimes (Claude Code, Codex, …) do not run market skills.
+ * full config is loaded here. Includes my own Claude Code heterogeneous agents
+ * so installed skills can be added to them and synced to their bound device;
+ * other external runtimes (Codex, …) are excluded.
  */
 export const useSkillAgents = (identifier: string, enabled: boolean) => {
   const { t } = useTranslation('setting');

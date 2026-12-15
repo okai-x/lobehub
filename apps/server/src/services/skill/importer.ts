@@ -30,6 +30,7 @@ import {
   type GitHubRepoInfo,
 } from '@/server/modules/GitHub';
 import { FileService } from '@/server/services/file';
+import { scheduleAgentsSyncForSkill } from '@/server/services/heteroSkillSync/schedule';
 import type { MarketService } from '@/server/services/market';
 import { redisService } from '@/server/services/redis';
 
@@ -73,6 +74,7 @@ const asImportError = (error: unknown): never => {
 };
 
 export class SkillImporter {
+  private db: LobeChatDatabase;
   private skillModel: AgentSkillModel;
   private parser: SkillParser;
   private resourceService: SkillResourceService;
@@ -94,6 +96,7 @@ export class SkillImporter {
       workspaceRole?: string;
     },
   ) {
+    this.db = db;
     this.skillModel = new AgentSkillModel(db, userId, workspaceId);
     this.parser = new SkillParser();
     this.resourceService = new SkillResourceService(db, userId, workspaceId);
@@ -107,6 +110,10 @@ export class SkillImporter {
     this.userId = userId;
     this.workspaceId = workspaceId;
     this.workspaceRole = options?.workspaceRole;
+  }
+
+  private scheduleHeteroSkillSync(identifier: string) {
+    scheduleAgentsSyncForSkill(this.db, this.userId, identifier, this.workspaceId);
   }
 
   /**
@@ -150,7 +157,7 @@ export class SkillImporter {
       name: input.name,
     };
 
-    return this.skillModel.create({
+    const skill = await this.skillModel.create({
       content: input.content,
       description: input.description,
       identifier,
@@ -158,6 +165,8 @@ export class SkillImporter {
       name: input.name,
       source: 'user',
     });
+    this.scheduleHeteroSkillSync(skill.identifier);
+    return skill;
   }
 
   /**
@@ -213,6 +222,7 @@ export class SkillImporter {
         zipFileHash: zipHash,
       });
       log('importFromZip: created skill id=%s', skill.id);
+      this.scheduleHeteroSkillSync(skill.identifier);
       return { skill, status: 'created' };
     } finally {
       await cleanup();
@@ -517,9 +527,9 @@ export class SkillImporter {
       );
     }
 
-    return this.skillModel.withImportLock(async (model) => {
+    const outcome = await this.skillModel.withImportLock(async (model) => {
       const { identifier, existing } = await inspect(model, revisionOf(before.existing));
-      if (existing && matches(existing)) return { skill: existing, status: 'unchanged' };
+      if (existing && matches(existing)) return { skill: existing, status: 'unchanged' as const };
       const data = {
         content,
         description: manifest.description,
@@ -536,7 +546,10 @@ export class SkillImporter {
         });
         if (!skill)
           throw new SkillImportError('The installed skill changed. Find skills again.', 'CONFLICT');
-        return { skill, status: unchanged(existing, parsed) ? 'unchanged' : 'updated' };
+        return {
+          skill,
+          status: unchanged(existing, parsed) ? ('unchanged' as const) : ('updated' as const),
+        };
       }
       const skill = await model.create({
         ...data,
@@ -544,8 +557,14 @@ export class SkillImporter {
         source: 'market',
         upstream: tracking,
       });
-      return { skill, status: 'created' };
+      return { skill, status: 'created' as const };
     });
+
+    if (outcome.status !== 'unchanged') {
+      this.scheduleHeteroSkillSync(outcome.skill.identifier);
+    }
+
+    return outcome;
   }
 
   private get importScope() {
@@ -907,6 +926,7 @@ export class SkillImporter {
         ...(zipFileHash && { zipFileHash }),
       });
       log('importFromUrl: updated skill id=%s', skill.id);
+      this.scheduleHeteroSkillSync(skill.identifier);
       return { skill, status: 'updated' };
     }
 
@@ -923,6 +943,7 @@ export class SkillImporter {
       ...(zipFileHash && { zipFileHash }),
     });
     log('importFromUrl: created skill id=%s', skill.id);
+    this.scheduleHeteroSkillSync(skill.identifier);
     return { skill, status: 'created' };
   }
 }

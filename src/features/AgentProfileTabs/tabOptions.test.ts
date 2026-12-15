@@ -287,6 +287,23 @@ describe('instruction, knowledge, engine, environment, tools and skills tabs', (
     ]);
   });
 
+  it('lists skills (while keeping tools and knowledge hidden) for heterogeneous agents supporting skill sync', () => {
+    const options = buildAgentProfileTabOptions({
+      ...base,
+      heterogeneous: true,
+      skillsSupported: true,
+    });
+
+    expect(options.map((option) => option.value)).toEqual([
+      'profile',
+      'engine',
+      'environment',
+      'skills',
+      'channel',
+      'statistics',
+    ]);
+  });
+
   it('lists instruction for a heterogeneous agent its core instruction reaches', () => {
     const options = buildAgentProfileTabOptions({
       ...base,
@@ -304,12 +321,13 @@ describe('instruction, knowledge, engine, environment, tools and skills tabs', (
     ]);
   });
 
-  it('gives a hosted agent its inbox instead of environment, mail, IM bots and statistics', () => {
+  it('gives a hosted agent its inbox instead of environment, skills, mail, IM bots and statistics', () => {
     const options = buildAgentProfileTabOptions({
       ...base,
       heterogeneous: true,
       hosted: true,
       mailSupported: true,
+      skillsSupported: true,
     });
 
     expect(options.map((option) => option.value)).toEqual(['profile', 'engine', 'inbox']);
