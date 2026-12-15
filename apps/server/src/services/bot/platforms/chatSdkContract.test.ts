@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildReplayMessages, getSourceMessages, mergeBotMessages } from '../mergeMessages';
 import { patchSenderBatches } from '../patchSenderBatches';
+import { patchQueuedReaction } from '../queuedReaction';
 import { patchDiscordForwardedInteractions } from './discord/patch';
 
 /**
@@ -510,5 +511,79 @@ describe('chat-sdk contract · overlapping-message strategies', () => {
     // flips to `[]` the implementation has caught up with its docs — which is
     // the exact moment a debounce-configured channel starts losing images.
     expect(calls[0].skipped).toEqual(['这是一张图']);
+  });
+});
+
+describe('chat-sdk contract · queued-message reaction', () => {
+  // Under `queue` a message that arrives while another turn holds the thread
+  // lock waits in the state queue with nothing visible to its sender.
+  // `patchQueuedReaction` shows 👀 through the public `StateAdapter.enqueue` /
+  // `dequeue` contract; these pin that the SDK still routes every queued entry
+  // — dispatched, skipped or expired — through both.
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 200 })));
+  });
+
+  const runQueuedTurn = async (concurrency: unknown, waitBeforeRelease = 0) => {
+    const events: string[] = [];
+    const state = createMemoryState({ exclusiveLocks: true });
+    const discord = createDiscordAdapter({
+      applicationId: APPLICATION_ID,
+      botToken: 'bot-token',
+      publicKey: 'a'.repeat(64),
+    });
+    const client = {
+      getMessenger: () => ({
+        replaceReaction: async (id: string, prev: string | null, next: string | null) => {
+          events.push(`${id}:${prev ?? '-'}>${next ?? '-'}`);
+        },
+      }),
+    };
+    patchQueuedReaction(state as any, client as any, { discord });
+    const chatBot = new Chat({
+      adapters: { discord },
+      concurrency,
+      state,
+      userName: 'lobehub',
+    } as any);
+    patchSenderBatches(chatBot);
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    chatBot.onNewMention(async (_thread, message, context) => {
+      events.push(`turn:${message.id}:skipped=${(context?.skipped ?? []).map((m) => m.id)}`);
+      if (events.length === 1) await gate;
+    });
+    await chatBot.initialize();
+
+    const [first, second, third] = ['A 的长任务', 'B 在等', 'B 补一句'].map(dmMessageEvent);
+    const running = discord.handleForwardedGatewayEvent(first as any);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await discord.handleForwardedGatewayEvent(second as any);
+    await discord.handleForwardedGatewayEvent(third as any);
+    const queued = [...events];
+    await new Promise((resolve) => setTimeout(resolve, waitBeforeRelease));
+    release();
+    await running;
+
+    return { events, ids: [first, second, third].map((event) => event.data.id), queued };
+  };
+
+  it('shows 👀 while queued and takes it off before the dequeued turn runs', async () => {
+    const { events, ids, queued } = await runQueuedTurn('queue');
+    const [a, b1, b2] = ids;
+
+    expect(queued).toEqual([`turn:${a}:skipped=`, `${b1}:->👀`, `${b2}:->👀`]);
+    // Both queued messages are cleared — the skipped one never gets a turn of
+    // its own — before the bridge would set its own 👀 → 🤔 on the latest.
+    expect(events.slice(3)).toEqual([`${b1}:👀>-`, `${b2}:👀>-`, `turn:${b2}:skipped=${b1}`]);
+  });
+
+  it('takes 👀 off a queued message the SDK discards as expired', async () => {
+    const { events, ids } = await runQueuedTurn({ queueEntryTtlMs: 1, strategy: 'queue' }, 20);
+    const [, b1, b2] = ids;
+
+    expect(events.slice(3)).toEqual([`${b1}:👀>-`, `${b2}:👀>-`]);
+    expect(events.filter((event) => event.startsWith('turn:'))).toHaveLength(1);
   });
 });

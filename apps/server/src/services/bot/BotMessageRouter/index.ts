@@ -28,6 +28,12 @@ import {
   resolveBotConcurrency,
   resolveBotProviderConfig,
 } from '../platforms';
+import {
+  type BotReactionMode,
+  normalizeBotReactionMode,
+  shouldApplyReaction,
+} from '../platforms/const';
+import { patchQueuedReaction } from '../queuedReaction';
 import { buildCommands } from './commands';
 import { registerHandlers } from './handlers';
 import type { RegisteredBot } from './types';
@@ -325,6 +331,7 @@ export class BotMessageRouter {
     const { debounceMs, strategy } = resolveBotConcurrency(platform, settings);
     const chatBot = this.createChatBot(
       adapters,
+      client,
       `agent-${agentId}`,
       strategy,
       debounceMs,
@@ -332,6 +339,7 @@ export class BotMessageRouter {
         const text = client.sanitizeUserInput?.(message.text ?? '', message) ?? message.text;
         return dispatchTextCommand(text, commands) !== null;
       },
+      normalizeBotReactionMode(settings.reactionMode),
     );
     const { deferMentionThread } = registerHandlers(
       chatBot,
@@ -418,10 +426,12 @@ export class BotMessageRouter {
 
   private createChatBot(
     adapters: Record<string, any>,
+    client: PlatformClient,
     label: string,
     concurrencyStrategy: string,
     debounceMs: number,
     isCommand: (message: Message) => boolean,
+    reactionMode: BotReactionMode,
   ): Chat<any> {
     const config: any = {
       adapters,
@@ -444,6 +454,11 @@ export class BotMessageRouter {
         keyPrefix: `chat-sdk:${label}`,
         logger: new ConsoleLogger(),
       });
+      // Only plain `queue` enqueues on lock contention alone; `burst`/`debounce`
+      // enqueue every message, where a 👀 would be noise.
+      if (config.concurrency === 'queue' && shouldApplyReaction(reactionMode, 'received')) {
+        patchQueuedReaction(config.state, client, adapters);
+      }
     }
 
     const bot = new Chat(config);
