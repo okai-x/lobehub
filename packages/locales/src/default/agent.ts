@@ -911,6 +911,8 @@ export default {
     'Enter the Application ID and App Secret first — the lookup runs as your app.',
   'channel.connectionError.missing_scopes':
     'The app connects, but it lacks scopes some features call. The App scopes list on the Connect tab names them and links to the developer console.',
+  'channel.connectionError.unknown_scopes':
+    'The app connects, but some extra scopes are not names Lark knows. Check their spelling in Extra scopes on the Connect tab.',
   'channel.testWarning': 'Connection works, with warnings',
   'channel.feishu.extraScopes': 'Extra scopes',
   'channel.feishu.extraScopesHint':
@@ -928,13 +930,17 @@ export default {
   'channel.feishu.scopes.status.granted': 'Granted',
   'channel.feishu.scopes.status.pending': 'Not granted yet',
   'channel.feishu.scopes.status.missing': 'Missing',
+  'channel.feishu.scopes.status.unknown': 'Unknown name',
   'channel.feishu.scopes.customReason': 'Your extra scope',
+  'channel.feishu.scopes.unknownReason': 'Lark has no scope with this name, check the spelling',
   'channel.feishu.scopes.applyFeishu': 'Add in Feishu ({{count}})',
   'channel.feishu.scopes.applyLark': 'Add in Lark ({{count}})',
   'channel.feishu.scopes.refresh': 'Refresh',
   'channel.feishu.scopes.allGranted': 'The app holds every scope listed.',
   'channel.feishu.scopes.pendingHint':
     '{{count}} scope(s) are added to the app but not granted yet. Release a new app version in the developer console, or ask an admin to approve it, then refresh.',
+  'channel.feishu.scopes.unknownHint':
+    "{{count}} extra scope(s) are not in Lark's scope list, so the button above cannot add them. Check the spelling. If the name is new, Lark may have added it after LobeHub's copy of the list.",
   'channel.feishu.scopes.loadFailed': 'Could not check the app scopes',
   'channel.feishu.scopes.unreadable.credentials':
     'Could not sign in as the app, so its scopes were not read. Check the App ID and App Secret.',

@@ -645,6 +645,7 @@ export type BotCredentialErrorCode =
   | 'missing_scopes'
   | 'permission_denied'
   | 'rate_limited'
+  | 'unknown_scopes'
   | 'upstream_unavailable';
 
 export interface ValidationError {
