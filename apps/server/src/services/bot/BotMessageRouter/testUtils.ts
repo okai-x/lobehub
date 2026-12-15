@@ -83,7 +83,8 @@ export const appModule = () => ({
 
 /** Factory for `vi.mock('@chat-adapter/state-ioredis')`. */
 export const stateIoredisModule = () => ({
-  createIoRedisState: vi.fn(),
+  // A `StateAdapter` like the real factory returns; `queue` bots patch its queue methods.
+  createIoRedisState: vi.fn(() => ({ dequeue: vi.fn(), enqueue: vi.fn() })),
 });
 
 // Mock Chat SDK
