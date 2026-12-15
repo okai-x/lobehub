@@ -142,7 +142,7 @@ describe('prepareHeteroRun ephemeralUserMessage & trusted CLI bot attribution', 
     expect(turn1Stdin.systemPrompt).toContain('matching `boundary` attribute');
     expect(turn1Stdin.systemPrompt).toContain("answer ONLY the current speaker's request");
     expect(turn1Stdin.systemPrompt).toContain(
-      'If the current turn has no `<group_conversation_context>` block, treat passive group context for this turn as empty',
+      'If the current turn has no such block, treat passive context for this turn as empty',
     );
     // Rules are NOT duplicated into user content on harnesses with a trusted systemPrompt
     expect(JSON.stringify(turn1Stdin.content)).not.toContain('<group_context_rules>');
@@ -186,8 +186,58 @@ describe('prepareHeteroRun ephemeralUserMessage & trusted CLI bot attribution', 
     expect(turn2.heteroParams.prompt).toBe('<speaker id="ou_1" nickname="Kai" /> confirm status');
     expect(turn2Stdin.systemPrompt).toContain('<group_context_rules>');
     expect(turn2Stdin.systemPrompt).toContain(
-      'If the current turn has no `<group_conversation_context>` block, treat passive group context for this turn as empty',
+      'If the current turn has no such block, treat passive context for this turn as empty',
     );
+  });
+
+  it('emits tool-neutral document read hint and <doc_comment_context>/<doc_quote> boundary rules for CLI doc-comment runs', async () => {
+    const docEphemeral =
+      '<doc_comment_context file_type="docx" file_url="https://tenant.larksuite.com/docx/doxcn1" boundary="b1c2d3e4f5a6">\n<doc_quote boundary="b1c2d3e4f5a6">Quoted paragraph</doc_quote boundary="b1c2d3e4f5a6">\n<channel_message id="reply_1" from="Bob" type="user" time="2026-12-12T04:10:00.000Z" boundary="b1c2d3e4f5a6">\nplease check\n</channel_message boundary="b1c2d3e4f5a6">\n</doc_comment_context boundary="b1c2d3e4f5a6">\n\n<speaker id="ou_1" nickname="Kai" /> verify this';
+
+    const prepared = await prepareHeteroRun(
+      createDeps(),
+      {
+        agentConfig: { agencyConfig: {}, id: 'agent-1', systemRole: 'Be concise.' } as any,
+        assistantMessageId: 'asst-doc',
+        botPlatformContext: {
+          canReadHistory: false,
+          documentComment: {
+            fileToken: 'doxcn1',
+            fileType: 'docx',
+            fileUrl: 'https://tenant.larksuite.com/docx/doxcn1',
+          },
+          groupContextInjected: true,
+          platformName: 'Lark',
+          supportsMarkdown: false,
+        },
+        ephemeralUserMessage: docEphemeral,
+        prompt: '<speaker id="ou_1" nickname="Kai" /> verify this',
+        topicId: 'topic-doc',
+        trigger: 'bot',
+        userMessageId: 'user-msg-doc',
+      },
+      baseInput,
+      'op-doc-comment',
+      { runsInSandbox: Promise.resolve(false) },
+    );
+
+    const stdin = JSON.parse(
+      buildHeteroExecStdinPayload({
+        isNewSession: true,
+        prompt: prepared.heteroParams.prompt,
+        systemContext: prepared.heteroParams.systemContext,
+        systemPrompt: prepared.heteroParams.systemPrompt,
+      }),
+    );
+
+    expect(stdin.systemPrompt).toContain('<document_comment file_type="docx"');
+    expect(stdin.systemPrompt).toContain(
+      'read it with your own Lark/Feishu document tools if available',
+    );
+    expect(stdin.systemPrompt).not.toContain('readDocument');
+    expect(stdin.systemPrompt).toContain('<group_context_rules>');
+    expect(stdin.systemPrompt).toContain('<doc_comment_context');
+    expect(stdin.systemPrompt).toContain('<doc_quote');
   });
 
   it('falls back to systemContext on harnesses without a separate systemPrompt channel (codex)', async () => {

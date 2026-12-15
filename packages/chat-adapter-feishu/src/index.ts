@@ -15,6 +15,33 @@ export {
 } from './api';
 export { decryptLarkEvent } from './crypto';
 export {
+  commentElementsFromMarkdown,
+  decodeDocCommentReplyId,
+  decodeDocCommentThreadId,
+  defaultLarkTenantDomain,
+  deleteDocCommentReply,
+  type DocCommentApi,
+  type DocCommentDeliveryMetadata,
+  type DocCommentEvent,
+  type DocCommentReplyTarget,
+  editDocCommentReply,
+  encodeDocCommentReplyId,
+  encodeDocCommentThreadId,
+  fileUrlFor,
+  isLarkCommentFileType,
+  LARK_COMMENT_FILE_TYPES,
+  type LarkComment,
+  type LarkCommentElement,
+  type LarkCommentFileType,
+  type LarkCommentReply,
+  type LarkDocCommentRef,
+  parseDocCommentEvent,
+  postDocCommentReply,
+  renderCommentReplyText,
+  replyMentionsUser,
+  resolveDocCommentDeliveryMetadata,
+} from './docComment';
+export {
   extractLarkDocLinks,
   type FlattenedLarkContent,
   type FlattenLarkContentOptions,
@@ -50,6 +77,8 @@ export {
 } from './threadReply';
 export type {
   LarkAdapterConfig,
+  LarkChatThreadId,
+  LarkDocCommentThreadId,
   LarkEventHeader,
   LarkMention,
   LarkMessageBody,

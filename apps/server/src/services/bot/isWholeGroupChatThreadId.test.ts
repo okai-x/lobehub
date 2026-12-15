@@ -24,6 +24,11 @@ describe('isWholeGroupChatThreadId', () => {
     expect(isWholeGroupChatThreadId('lark:group:oc_xxx:thread:omt_1')).toBe(false);
   });
 
+  it('treats Feishu/Lark doc-comment threads as bounded conversations, not whole-group chats', () => {
+    expect(isWholeGroupChatThreadId('feishu:doc:docx:doxcn1:comment:c_1')).toBe(false);
+    expect(isWholeGroupChatThreadId('lark:doc:bitable:bascn1:comment:c_2')).toBe(false);
+  });
+
   it('leaves other platforms alone', () => {
     expect(isWholeGroupChatThreadId('discord:guild-1:channel-1:thread-1')).toBe(false);
     expect(isWholeGroupChatThreadId('slack:C_GENERAL:1715000000.000100')).toBe(false);

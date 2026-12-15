@@ -64,11 +64,40 @@ describe('FeishuWSConnection', () => {
       );
     });
 
-    it('should register im.message.receive_v1 handler', async () => {
+    it('should register im.message.receive_v1 and drive.notice.comment_add_v1 handlers', async () => {
       const conn = createConnection();
       await conn.start();
 
       expect(capturedEventHandlers['im.message.receive_v1']).toBeTypeOf('function');
+      expect(capturedEventHandlers['drive.notice.comment_add_v1']).toBeTypeOf('function');
+    });
+
+    it('forwards drive.notice.comment_add_v1 events to the webhook URL', async () => {
+      const conn = createConnection();
+      await conn.start();
+
+      const commentData = {
+        comment_id: 'c_1',
+        notice_meta: {
+          file_token: 'doxcn1',
+          file_type: 'docx',
+          from_user_id: { open_id: 'ou_alice' },
+          notice_type: 'add_comment',
+        },
+        reply_id: 'r_1',
+      };
+      await capturedEventHandlers['drive.notice.comment_add_v1'](commentData);
+
+      expect(fetch).toHaveBeenCalledWith(
+        'http://localhost:3000/api/agent/webhooks/feishu/test_app',
+        expect.objectContaining({ method: 'POST' }),
+      );
+      const body = JSON.parse(vi.mocked(fetch).mock.calls[0][1]!.body as string);
+      expect(body).toEqual({
+        event: commentData,
+        header: { event_type: 'drive.notice.comment_add_v1' },
+        schema: '2.0',
+      });
     });
   });
 

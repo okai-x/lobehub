@@ -48,8 +48,8 @@ describe('Feishu app registration', () => {
     expect(url.searchParams.get('user_code')).toBe('AB-CD');
     expect(url.searchParams.get('createOnly')).toBe('true');
     expect(url.searchParams.get('name')).toBe('Moss');
-    expect(decodeAddons(url.searchParams.get('addons')!).events.items.tenant).toContain(
-      'im.message.receive_v1',
+    expect(decodeAddons(url.searchParams.get('addons')!).events.items.tenant).toEqual(
+      expect.arrayContaining(['im.message.receive_v1', 'drive.notice.comment_add_v1']),
     );
     expect(result).toMatchObject({ deviceCode: 'dc', expiresIn: 3600, interval: 5 });
   });

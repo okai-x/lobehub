@@ -1,3 +1,10 @@
+import type {
+  LarkComment,
+  LarkCommentElement,
+  LarkCommentReply,
+  LarkDocCommentRef,
+} from './docComment';
+
 const BASE_URLS: Record<string, string> = {
   feishu: 'https://open.feishu.cn/open-apis',
   lark: 'https://open.larksuite.com/open-apis',
@@ -530,6 +537,224 @@ export class LarkApiClient {
       objToken: node.obj_token,
       objType: node.obj_type,
       title: node.title,
+    };
+  }
+
+  // ------------------------------------------------------------------
+  // Cloud document / sheet / Base comments (drive v1)
+  // ------------------------------------------------------------------
+
+  /**
+   * Fetch Drive file metadata (including the tenant-specific canonical URL and
+   * title) via `POST /drive/v1/metas/batch_query` with `with_url=true`.
+   * Requires `drive:drive.metadata:readonly` on the app.
+   *
+   * @see https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/drive-v1/meta/batch_query
+   */
+  async getFileMeta(
+    ref: Pick<LarkDocCommentRef, 'fileToken' | 'fileType'>,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ docToken: string; docType: string; title?: string; url?: string } | null> {
+    const data = await this.call(
+      'POST',
+      '/drive/v1/metas/batch_query',
+      {
+        request_docs: [{ doc_token: ref.fileToken, doc_type: ref.fileType }],
+        with_url: true,
+      },
+      options?.signal,
+    );
+    const metas = Array.isArray(data.data?.metas) ? data.data.metas : [];
+    const meta = metas.find((entry: any) => entry?.doc_token === ref.fileToken) ?? metas[0];
+    if (!meta) return null;
+    return {
+      docToken: typeof meta.doc_token === 'string' ? meta.doc_token : ref.fileToken,
+      docType: typeof meta.doc_type === 'string' ? meta.doc_type : ref.fileType,
+      title: typeof meta.title === 'string' && meta.title ? meta.title : undefined,
+      url: typeof meta.url === 'string' && meta.url ? meta.url : undefined,
+    };
+  }
+
+  /**
+   * Fetch all replies in a cloud document / sheet / Base comment thread.
+   *
+   * @see https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/drive-v1/file-comment-reply/list
+   */
+  async listCommentReplies(
+    ref: LarkDocCommentRef,
+    options?: { maxPages?: number; pageSize?: number; signal?: AbortSignal },
+  ): Promise<LarkCommentReply[]> {
+    const maxPages = options?.maxPages ?? 10;
+    const pageSize = options?.pageSize ?? 100;
+    const replies: LarkCommentReply[] = [];
+    let pageToken: string | undefined;
+
+    for (let page = 0; page < maxPages; page++) {
+      const params = new URLSearchParams({
+        file_type: ref.fileType,
+        page_size: String(pageSize),
+        user_id_type: 'open_id',
+      });
+      if (pageToken) params.set('page_token', pageToken);
+
+      const data = await this.call(
+        'GET',
+        `/drive/v1/files/${encodeURIComponent(ref.fileToken)}/comments/${encodeURIComponent(ref.commentId)}/replies?${params.toString()}`,
+        {},
+        options?.signal,
+      );
+      const items = Array.isArray(data.data?.items) ? data.data.items : [];
+      for (const item of items) {
+        replies.push(LarkApiClient.parseCommentReply(item));
+      }
+
+      if (!data.data?.has_more || !data.data?.page_token) break;
+      pageToken = data.data.page_token;
+    }
+
+    return replies;
+  }
+
+  /**
+   * Fetch a single comment's metadata (`quote`, `is_whole`, `is_solved`, initial
+   * replies) via `comments/batch_query`, which supports both anchored and
+   * whole-document comments across doc, docx, sheet, bitable, slides, and file.
+   *
+   * @see https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/drive-v1/file-comment/batch_query
+   */
+  async getComment(
+    ref: LarkDocCommentRef,
+    options?: { signal?: AbortSignal },
+  ): Promise<LarkComment | null> {
+    const params = new URLSearchParams({
+      file_type: ref.fileType,
+      user_id_type: 'open_id',
+    });
+    const data = await this.call(
+      'POST',
+      `/drive/v1/files/${encodeURIComponent(ref.fileToken)}/comments/batch_query?${params.toString()}`,
+      { comment_ids: [ref.commentId] },
+      options?.signal,
+    );
+    const items = Array.isArray(data.data?.items) ? data.data.items : [];
+    const item = items.find((entry: any) => entry?.comment_id === ref.commentId) ?? items[0];
+    if (!item) return null;
+
+    const rawReplies = Array.isArray(item.reply_list?.replies) ? item.reply_list.replies : [];
+    return {
+      commentId: item.comment_id ?? ref.commentId,
+      createTime: typeof item.create_time === 'number' ? item.create_time : undefined,
+      hasMore: Boolean(item.has_more),
+      isSolved: typeof item.is_solved === 'boolean' ? item.is_solved : undefined,
+      isWhole: Boolean(item.is_whole),
+      pageToken: typeof item.page_token === 'string' ? item.page_token : undefined,
+      quote: typeof item.quote === 'string' && item.quote ? item.quote : undefined,
+      replies: rawReplies.map((reply: any) => LarkApiClient.parseCommentReply(reply)),
+      updateTime: typeof item.update_time === 'number' ? item.update_time : undefined,
+      userId: typeof item.user_id === 'string' ? item.user_id : undefined,
+    };
+  }
+
+  /**
+   * Post a reply to an anchored comment thread.
+   *
+   * @see https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/drive-v1/file-comment-reply/create
+   */
+  async createCommentReply(
+    ref: LarkDocCommentRef,
+    elements: LarkCommentElement[],
+  ): Promise<{ replyId: string }> {
+    const params = new URLSearchParams({
+      file_type: ref.fileType,
+      user_id_type: 'open_id',
+    });
+    const data = await this.call(
+      'POST',
+      `/drive/v1/files/${encodeURIComponent(ref.fileToken)}/comments/${encodeURIComponent(ref.commentId)}/replies?${params.toString()}`,
+      { content: { elements } },
+    );
+    return { replyId: data.data?.reply_id ?? '' };
+  }
+
+  /**
+   * Replace the content of an existing comment reply.
+   *
+   * @see https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/drive-v1/file-comment-reply/update
+   */
+  async updateCommentReply(
+    ref: LarkDocCommentRef,
+    replyId: string,
+    elements: LarkCommentElement[],
+  ): Promise<void> {
+    const params = new URLSearchParams({
+      file_type: ref.fileType,
+      user_id_type: 'open_id',
+    });
+    await this.call(
+      'PUT',
+      `/drive/v1/files/${encodeURIComponent(ref.fileToken)}/comments/${encodeURIComponent(ref.commentId)}/replies/${encodeURIComponent(replyId)}?${params.toString()}`,
+      { content: { elements } },
+    );
+  }
+
+  /**
+   * Delete a comment reply (used for best-effort placeholder cleanup).
+   *
+   * @see https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/drive-v1/file-comment-reply/delete
+   */
+  async deleteCommentReply(ref: LarkDocCommentRef, replyId: string): Promise<void> {
+    const params = new URLSearchParams({ file_type: ref.fileType });
+    await this.call(
+      'DELETE',
+      `/drive/v1/files/${encodeURIComponent(ref.fileToken)}/comments/${encodeURIComponent(ref.commentId)}/replies/${encodeURIComponent(replyId)}?${params.toString()}`,
+      {},
+    );
+  }
+
+  /**
+   * Create a new whole-document comment. Whole-document comments reject
+   * `POST .../replies` with 1069302, so answering a whole-document comment
+   * opens a new whole-document comment that @-mentions the asker.
+   *
+   * @see https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/drive-v1/file-comment/create
+   */
+  async createWholeComment(
+    ref: Omit<LarkDocCommentRef, 'commentId'>,
+    elements: LarkCommentElement[],
+  ): Promise<{ commentId: string; replyId: string }> {
+    const params = new URLSearchParams({
+      file_type: ref.fileType,
+      user_id_type: 'open_id',
+    });
+    const data = await this.call(
+      'POST',
+      `/drive/v1/files/${encodeURIComponent(ref.fileToken)}/comments?${params.toString()}`,
+      { reply_list: { replies: [{ content: { elements } }] } },
+    );
+    const commentId = data.data?.comment_id ?? '';
+    const replyId = data.data?.reply_list?.replies?.[0]?.reply_id ?? '';
+    return { commentId, replyId };
+  }
+
+  private static parseCommentReply(raw: any): LarkCommentReply {
+    const rawElements = Array.isArray(raw?.content?.elements) ? raw.content.elements : [];
+    const elements: LarkCommentElement[] = [];
+    for (const el of rawElements) {
+      if (!el || typeof el !== 'object') continue;
+      if (el.type === 'text_run' && typeof el.text_run?.text === 'string') {
+        elements.push({ text_run: { text: el.text_run.text }, type: 'text_run' });
+      } else if (el.type === 'docs_link' && typeof el.docs_link?.url === 'string') {
+        elements.push({ docs_link: { url: el.docs_link.url }, type: 'docs_link' });
+      } else if (el.type === 'person' && typeof el.person?.user_id === 'string') {
+        elements.push({ person: { user_id: el.person.user_id }, type: 'person' });
+      }
+    }
+    return {
+      content: { elements },
+      createTime: typeof raw?.create_time === 'number' ? raw.create_time : undefined,
+      replyId: typeof raw?.reply_id === 'string' ? raw.reply_id : '',
+      updateTime: typeof raw?.update_time === 'number' ? raw.update_time : undefined,
+      userId: typeof raw?.user_id === 'string' ? raw.user_id : undefined,
     };
   }
 

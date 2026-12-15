@@ -27,7 +27,7 @@ export type FeishuRegistrationBrand = keyof typeof FEISHU_REGISTRATION_DOMAINS;
  * the confirm page, so this list only ever adds.
  */
 export const AGENT_BOT_APP_ADDONS = {
-  events: { items: { tenant: ['im.message.receive_v1'] } },
+  events: { items: { tenant: ['im.message.receive_v1', 'drive.notice.comment_add_v1'] } },
   scopes: { tenant: FEISHU_BOT_SCOPES.map((item) => item.scope) },
 };
 

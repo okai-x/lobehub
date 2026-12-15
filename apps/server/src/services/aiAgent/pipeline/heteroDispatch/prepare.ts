@@ -374,9 +374,18 @@ export const prepareHeteroRun = async (
   // same rules in `baseSystemContext` (`systemContext`) so every supported CLI
   // harness enforces them.
   const isBotTrigger = ctx.trigger === RequestTrigger.Bot;
+  const cliBotPlatformContext = botPlatformContext?.documentComment
+    ? {
+        ...botPlatformContext,
+        documentComment: {
+          ...botPlatformContext.documentComment,
+          documentReadMode: 'cli' as const,
+        },
+      }
+    : botPlatformContext;
   const trustedBotInstructions = isBotTrigger
     ? joinSystemContext(
-        botPlatformContext ? formatBotPlatformContext(botPlatformContext) : undefined,
+        cliBotPlatformContext ? formatBotPlatformContext(cliBotPlatformContext) : undefined,
         CLI_BOT_GROUP_CONTEXT_INSTRUCTIONS,
       )
     : undefined;

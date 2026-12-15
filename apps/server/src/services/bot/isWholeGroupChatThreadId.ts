@@ -19,5 +19,6 @@ export const isWholeGroupChatThreadId = (threadId: string): boolean => {
   // its existing announcement behaviour.
   if (platform !== 'feishu' && platform !== 'lark') return false;
   const decoded = decodeLarkThreadId(threadId, platform);
+  if (decoded.kind === 'doc-comment') return false;
   return decoded.chatType === 'group' && !decoded.threadId;
 };
