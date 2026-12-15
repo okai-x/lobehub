@@ -2,8 +2,9 @@ import debug from 'debug';
 import pMap from 'p-map';
 
 import { AgentModel } from '@/database/models/agent';
+import { resolveDeviceWorkspaceId } from '@/server/services/aiAgent/resolveDeviceWorkspaceId';
 
-import { syncSkillSetOverDeviceGateway } from './deviceTransport';
+import { syncSkillSetOverDeviceGateway, withDeviceTargetLock } from './deviceTransport';
 import {
   buildAgentDeviceSkillSet,
   findSyncRoutesByAgentIds,
@@ -26,7 +27,7 @@ export {
   shellQuote,
   skillDirectoryName,
   SKILLS_RELATIVE_DIR,
-  STAGING_DIR_NAME,
+  STAGING_DIR_PREFIX,
 } from './paths';
 export { agentDeviceSkillSet, isClaudeCodeAgent, resolveAgentSyncRoute } from './skillSet';
 export type {
@@ -46,44 +47,68 @@ export type {
  *
  * Non-Claude-Code agents are ignored (`'unchanged'`). Offline devices or
  * unavailable device gateway RPCs return `'device-offline'` without throwing.
+ *
+ * When `target` carries `deviceWorkspaceId` (even as `undefined`, e.g. from
+ * pre-dispatch's own resolution), that value is sent verbatim and never falls
+ * back to `target.workspaceId`. Otherwise the device's gateway principal scope
+ * is resolved via {@link resolveDeviceWorkspaceId}.
  */
 export const syncAgentSkillsToDevice = async (
   deps: HeteroSkillSyncDeps,
   target: DeviceSkillSyncTarget,
 ): Promise<DeviceSkillSyncOutcome> => {
-  const agentModel = new AgentModel(deps.db, target.userId, target.workspaceId);
-  const policy = await agentModel.getAgentToolPolicy(target.agentId);
-  if (!policy || !isClaudeCodeAgent(policy.agencyConfig)) {
-    return 'unchanged';
-  }
+  const resolvedDeviceWorkspaceId =
+    'deviceWorkspaceId' in target
+      ? target.deviceWorkspaceId
+      : await resolveDeviceWorkspaceId(deps.db, target.userId, target.workspaceId, target.deviceId);
 
-  const skillSet = await buildAgentDeviceSkillSet(
-    deps.db,
-    target.userId,
-    target.agentId,
-    policy,
-    target.workspaceId,
-  );
+  return withDeviceTargetLock(target.deviceId, target.workingDirectory, async () => {
+    const agentModel = new AgentModel(deps.db, target.userId, target.workspaceId);
+    const policy = await agentModel.getAgentToolPolicy(target.agentId);
+    if (!policy || !isClaudeCodeAgent(policy.agencyConfig)) {
+      return 'unchanged';
+    }
 
-  const outcome = await syncSkillSetOverDeviceGateway({
-    address: {
-      deviceId: target.deviceId,
-      userId: target.userId,
-      workspaceId: target.deviceWorkspaceId ?? target.workspaceId,
-    },
-    deviceGateway: deps.deviceGateway,
-    skillSet,
-    workingDirectory: target.workingDirectory,
+    const skillSet = await buildAgentDeviceSkillSet(
+      deps.db,
+      target.userId,
+      target.agentId,
+      policy,
+      target.workspaceId,
+    );
+
+    const outcome = await syncSkillSetOverDeviceGateway({
+      address: {
+        deviceId: target.deviceId,
+        userId: target.userId,
+        workspaceId: resolvedDeviceWorkspaceId,
+      },
+      deviceGateway: deps.deviceGateway,
+      skillSet,
+      workingDirectory: target.workingDirectory,
+    });
+
+    log(
+      'syncAgentSkillsToDevice: agentId=%s deviceId=%s outcome=%s skills=%d',
+      target.agentId,
+      target.deviceId,
+      outcome,
+      skillSet.skills.length,
+    );
+    return outcome;
   });
+};
 
-  log(
-    'syncAgentSkillsToDevice: agentId=%s deviceId=%s outcome=%s skills=%d',
-    target.agentId,
-    target.deviceId,
-    outcome,
-    skillSet.skills.length,
-  );
-  return outcome;
+const deviceScopeLookup = (deps: HeteroSkillSyncDeps, userId: string, workspaceId?: string) => {
+  const cache = new Map<string, Promise<string | undefined>>();
+  return (deviceId: string): Promise<string | undefined> => {
+    let pending = cache.get(deviceId);
+    if (!pending) {
+      pending = resolveDeviceWorkspaceId(deps.db, userId, workspaceId, deviceId);
+      cache.set(deviceId, pending);
+    }
+    return pending;
+  };
 };
 
 /**
@@ -107,13 +132,17 @@ export const syncAgentsUsingSkill = async (
     );
     if (routes.length === 0) return;
 
+    const resolveDeviceScope = deviceScopeLookup(deps, userId, workspaceId);
+
     await pMap(
       routes,
       async (route) => {
         try {
+          const deviceWorkspaceId = await resolveDeviceScope(route.deviceId);
           await syncAgentSkillsToDevice(deps, {
             agentId: route.agentId,
             deviceId: route.deviceId,
+            deviceWorkspaceId,
             userId,
             workingDirectory: route.workingDirectory,
             workspaceId,
@@ -154,13 +183,17 @@ export const syncAgentsByIds = async (
     const routes = await findSyncRoutesByAgentIds(deps.db, userId, agentIds, workspaceId);
     if (routes.length === 0) return;
 
+    const resolveDeviceScope = deviceScopeLookup(deps, userId, workspaceId);
+
     await pMap(
       routes,
       async (route) => {
         try {
+          const deviceWorkspaceId = await resolveDeviceScope(route.deviceId);
           await syncAgentSkillsToDevice(deps, {
             agentId: route.agentId,
             deviceId: route.deviceId,
+            deviceWorkspaceId,
             userId,
             workingDirectory: route.workingDirectory,
             workspaceId,

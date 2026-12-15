@@ -44,11 +44,14 @@ describe('AgentModel.listPluginModes', () => {
     ]);
   });
 
-  it('skips other users and virtual agents while including heterogeneous agents', async () => {
+  it('skips other users, virtual, and non-claude-code heterogeneous agents while including claude-code', async () => {
     await insertAgent('a-other', ['pptx'], { userId: otherUserId });
     await insertAgent('a-virtual', ['pptx'], { virtual: true });
-    await insertAgent('a-hetero', ['pptx'], {
+    await insertAgent('a-cc', ['pptx'], {
       agencyConfig: { heterogeneousProvider: { type: 'claude-code' } },
+    });
+    await insertAgent('a-codex', ['pptx'], {
+      agencyConfig: { heterogeneousProvider: { type: 'codex' } },
     });
     await insertAgent('a-mine', ['pptx'], { agencyConfig: {} });
 
@@ -56,7 +59,7 @@ describe('AgentModel.listPluginModes', () => {
 
     const result = await model.listPluginModes('pptx');
     expect(result.sort((a, b) => a.agentId.localeCompare(b.agentId))).toEqual([
-      { agentId: 'a-hetero', mode: 'pinned' },
+      { agentId: 'a-cc', mode: 'pinned' },
       { agentId: 'a-mine', mode: 'pinned' },
     ]);
   });

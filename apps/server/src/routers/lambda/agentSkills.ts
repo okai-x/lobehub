@@ -1,14 +1,13 @@
-import { agentSkillBindings } from '@lobechat/database/schemas';
 import type { SkillManifest } from '@lobechat/types';
 import { SKILL_VISIBILITY, skillManifestSchema } from '@lobechat/types';
 import { TRPCError } from '@trpc/server';
-import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { withScopedPermission } from '@/business/server/trpc-middlewares/rbacPermission';
 import { wsCompatProcedure } from '@/business/server/trpc-middlewares/workspaceAuth';
 import { extractMarkdownH1Title } from '@/database/models/agentDocuments/filename';
 import { AgentSkillModel } from '@/database/models/agentSkill';
+import { AgentSkillRegistryModel } from '@/database/models/agentSkillRegistry';
 import { FileModel } from '@/database/models/file';
 import { gatewayEnv } from '@/envs/gateway';
 import { router } from '@/libs/trpc/lambda';
@@ -176,6 +175,7 @@ const skillProcedure = wsCompatProcedure.use(serverDatabase).use(async (opts) =>
         githubToken,
       }),
       skillModel,
+      skillRegistryModel: new AgentSkillRegistryModel(ctx.serverDB, ctx.userId, workspaceId),
     },
   });
 });
@@ -280,11 +280,7 @@ export const agentSkillsRouter = router({
       let boundAgentIds: string[] = [];
       if (gatewayEnv.DEVICE_GATEWAY_URL) {
         try {
-          const rows = await ctx.serverDB
-            .select({ agentId: agentSkillBindings.agentId })
-            .from(agentSkillBindings)
-            .where(eq(agentSkillBindings.skillId, target.id));
-          boundAgentIds = rows.map((row) => row.agentId);
+          boundAgentIds = await ctx.skillRegistryModel.listBoundAgentIds(target.id);
         } catch (error) {
           console.error('[HeteroSkillSync] Failed to read skill bindings before delete', {
             error: error instanceof Error ? error.message : String(error),

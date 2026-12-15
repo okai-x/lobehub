@@ -18,6 +18,7 @@ const agents = [
   { id: 'agt_b', title: 'B', type: 'agent' },
   { id: 'agt_c', title: 'C', type: 'agent' },
   { heterogeneousType: 'claude-code', id: 'agt_cc', title: 'CC', type: 'agent' },
+  { heterogeneousType: 'codex', id: 'agt_codex', title: 'Codex', type: 'agent' },
   { id: 'grp_1', title: 'G', type: 'group' },
 ];
 

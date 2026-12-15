@@ -44,6 +44,7 @@ export const useAgentProfileTabOptions = (active: AgentProfileTab, agentId: stri
   const instructionSupported = useAgentStore(
     agentByIdSelectors.isAgentSystemRoleAppliedById(agentId),
   );
+  const skillsSupported = useAgentStore(agentByIdSelectors.isAgentSkillsSupportedById(agentId));
   const { enabled: enableSelfLearning } = useSelfLearningSurface();
   // The mobile Segmented has no room for another segment, so mobile keeps the
   // drawer entry in `AgentSidebar/Header/Nav`.
@@ -94,6 +95,7 @@ export const useAgentProfileTabOptions = (active: AgentProfileTab, agentId: stri
         permissionSupported,
         selfLearningSupported,
         shareSupported: shareVisible === true && canManageShare,
+        skillsSupported,
         heterogeneous: isHeterogeneous,
         webhookSupported,
       }),
@@ -111,6 +113,7 @@ export const useAgentProfileTabOptions = (active: AgentProfileTab, agentId: stri
       permissionSupported,
       selfLearningSupported,
       shareVisible,
+      skillsSupported,
       t,
       webhookSupported,
     ],

@@ -224,4 +224,15 @@ describe('AgentSkillRegistryModel', () => {
     expect((await theirs.listOwned(agentA))[0].visibility).toBe('public');
     expect((await mine.listOwned(agentA))[0]?.visibility).toBe('public');
   });
+
+  it('lists bound agent IDs scoped to the caller user and workspace', async () => {
+    const [lib] = await serverDB.insert(agentSkills).values(library('bound-lib')).returning();
+    await registry.bind({ agentId: agentA, skillId: lib.id });
+    await registry.bind({ agentId: agentB, skillId: lib.id });
+
+    const other = new AgentSkillRegistryModel(serverDB, otherUserId);
+
+    expect((await registry.listBoundAgentIds(lib.id)).sort()).toEqual([agentA, agentB].sort());
+    expect(await other.listBoundAgentIds(lib.id)).toEqual([]);
+  });
 });

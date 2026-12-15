@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 
 import { LocalSystemApiName, LocalSystemIdentifier } from '@lobechat/builtin-tool-local-system';
@@ -7,6 +8,7 @@ import { isRecord } from '@lobechat/utils/object';
 import { isDeviceUnreachableResult } from '@/server/services/deviceGateway/managedDeviceWake';
 
 import {
+  digestSkillSet,
   isPathStrictlyInside,
   MANIFEST_FILE_NAME,
   parseDeviceSkillManifest,
@@ -14,7 +16,7 @@ import {
   shellQuote,
   skillDirectoryName,
   SKILLS_RELATIVE_DIR,
-  STAGING_DIR_NAME,
+  STAGING_DIR_PREFIX,
 } from './paths';
 import type {
   DeviceGatewayService,
@@ -25,6 +27,7 @@ import type {
 
 const RPC_TIMEOUT_MS = 30_000;
 const MAX_COMMAND_CHARS = 32_768;
+const SKIPPED_MARKER_PREFIX = 'LOBEHUB_SKIPPED:';
 
 const OFFLINE_ERROR_MARKERS = [
   'GATEWAY_NOT_CONFIGURED',
@@ -43,6 +46,42 @@ const OFFLINE_ERROR_MARKERS = [
   'HTTP 504',
   'fetch failed',
 ];
+
+const inFlightByTarget = new Map<string, Promise<unknown>>();
+
+/**
+ * Serialize sync operations targeting the same `(deviceId, workingDirectory)`
+ * within this process so overlapping background and pre-dispatch syncs run in
+ * FIFO order without racing on disk or the manifest.
+ */
+export const withDeviceTargetLock = async <T>(
+  deviceId: string,
+  workingDirectory: string,
+  work: () => Promise<T>,
+): Promise<T> => {
+  const key = `${deviceId}\0${path.posix.resolve(workingDirectory)}`;
+  const previous = inFlightByTarget.get(key);
+
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = (previous ?? Promise.resolve()).then(() => gate);
+  inFlightByTarget.set(key, tail);
+
+  if (previous) {
+    await previous.catch(() => {});
+  }
+
+  try {
+    return await work();
+  } finally {
+    release();
+    if (inFlightByTarget.get(key) === tail) {
+      inFlightByTarget.delete(key);
+    }
+  }
+};
 
 export interface DeviceRpcAddress {
   deviceId: string;
@@ -95,6 +134,26 @@ const readTextFromToolResult = (result: DeviceToolCallResult): string | undefine
   return typeof result.content === 'string' ? result.content : undefined;
 };
 
+const readCommandStdout = (result: DeviceToolCallResult): string => {
+  if (isRecord(result.state) && typeof result.state.stdout === 'string') {
+    return result.state.stdout;
+  }
+  return typeof result.content === 'string' ? result.content : '';
+};
+
+const parseSkippedSkillNames = (stdout: string): Set<string> => {
+  const skipped = new Set<string>();
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith(SKIPPED_MARKER_PREFIX)) continue;
+    const name = trimmed.slice(SKIPPED_MARKER_PREFIX.length).trim();
+    if (skillDirectoryName(name) === name) {
+      skipped.add(name);
+    }
+  }
+  return skipped;
+};
+
 const readDirectoryEntriesFromToolResult = (result: DeviceToolCallResult): Set<string> => {
   const names = new Set<string>();
   if (isRecord(result.state) && Array.isArray(result.state.files)) {
@@ -114,13 +173,18 @@ const isCommandSucceeded = (result: DeviceToolCallResult): boolean => {
   return true;
 };
 
+const digestManagedMap = (managed: Record<string, string>): string =>
+  digestSkillSet(Object.entries(managed).map(([name, digest]) => ({ digest, name })));
+
+type ChunkedCommandOutcome = { offline: true } | { offline: false; stdout: string };
+
 const runChunkedCommands = async (
   deviceGateway: DeviceGatewayService,
   address: DeviceRpcAddress,
   statements: string[],
   cwd: string,
-): Promise<'ok' | 'offline'> => {
-  if (statements.length === 0) return 'ok';
+): Promise<ChunkedCommandOutcome> => {
+  if (statements.length === 0) return { offline: false, stdout: '' };
 
   const chunks: string[][] = [];
   let current: string[] = [];
@@ -139,21 +203,24 @@ const runChunkedCommands = async (
   }
   if (current.length > 0) chunks.push(current);
 
+  const outputs: string[] = [];
+
   for (const chunk of chunks) {
     const command = ['set -e', ...chunk].join('\n');
     const call = await callDeviceTool(deviceGateway, address, LocalSystemApiName.runCommand, {
       command,
       cwd,
     });
-    if (call.offline) return 'offline';
+    if (call.offline) return { offline: true };
     if (!isCommandSucceeded(call.result)) {
       throw new Error(
         `Device skill sync command failed: ${call.result.error || call.result.content || 'unknown error'}`,
       );
     }
+    outputs.push(readCommandStdout(call.result));
   }
 
-  return 'ok';
+  return { offline: false, stdout: outputs.join('\n') };
 };
 
 export const syncSkillSetOverDeviceGateway = async (params: {
@@ -172,9 +239,9 @@ export const syncSkillSetOverDeviceGateway = async (params: {
   }
 
   const skillsDir = path.posix.join(workingDirectory, SKILLS_RELATIVE_DIR);
-  const stagingRoot = path.posix.join(skillsDir, STAGING_DIR_NAME);
+  const stagingDirName = `${STAGING_DIR_PREFIX}${randomBytes(6).toString('hex')}`;
+  const stagingRoot = path.posix.join(skillsDir, stagingDirName);
   const manifestPath = path.posix.join(skillsDir, MANIFEST_FILE_NAME);
-  const stagingManifestPath = path.posix.join(stagingRoot, MANIFEST_FILE_NAME);
 
   // 1. Fast-path digest check against device manifest.
   const manifestCall = await callDeviceTool(deviceGateway, address, LocalSystemApiName.readFile, {
@@ -258,136 +325,187 @@ export const syncSkillSetOverDeviceGateway = async (params: {
     toRemove.push(oldName);
   }
 
-  // 3. Clean any stale staging directory left by a previously interrupted sync.
-  if (existingEntries.has(STAGING_DIR_NAME)) {
-    const cleanup = await runChunkedCommands(
-      deviceGateway,
-      address,
-      [`rm -rf ${shellQuote(stagingRoot)}`],
-      workingDirectory,
-    );
-    if (cleanup === 'offline') return 'device-offline';
+  // If nothing changed on disk (e.g. only the same hand-placed collision(s) remain),
+  // skip writing so disk stays untouched while keeping the manifest digest distinct
+  // from `skillSet.digest` for future retries once the hand-placed dir is removed.
+  const plannedManagedDigest = digestManagedMap(nextManaged);
+  if (toStage.length === 0 && toRemove.length === 0) {
+    if (
+      existingManifest &&
+      existingManifest.agentId === skillSet.agentId &&
+      existingManifest.digest === plannedManagedDigest
+    ) {
+      return 'unchanged';
+    }
+    if (!existingManifest && Object.keys(nextManaged).length === 0) {
+      return 'unchanged';
+    }
   }
 
-  // 4. Write staged files using `writeFile` (binary files as base64 text, decoded below).
-  const binaryDecodes: Array<{ b64Path: string; targetPath: string }> = [];
+  let stagedAnyFile = false;
 
-  for (const { skill } of toStage) {
-    const skillStagingDir = path.posix.join(stagingRoot, skill.name);
-    if (!isPathStrictlyInside(stagingRoot, skillStagingDir)) {
-      throw new Error(`Unsafe staging directory for skill: ${skill.name}`);
+  const cleanupOwnStagingDir = async () => {
+    if (!stagedAnyFile) return;
+    await callDeviceTool(deviceGateway, address, LocalSystemApiName.runCommand, {
+      command: `rm -rf ${shellQuote(stagingRoot)}`,
+      cwd: workingDirectory,
+    }).catch(() => {});
+  };
+
+  try {
+    // 3. Write staged files into our unique per-sync staging directory using `writeFile`.
+    const binaryDecodes: Array<{ b64Path: string; targetPath: string }> = [];
+
+    for (const { skill } of toStage) {
+      const skillStagingDir = path.posix.join(stagingRoot, skill.name);
+      if (!isPathStrictlyInside(stagingRoot, skillStagingDir)) {
+        throw new Error(`Unsafe staging directory for skill: ${skill.name}`);
+      }
+
+      for (const file of skill.files) {
+        const safeRelPath = relativeSkillFilePath(file.path);
+        if (!safeRelPath) {
+          console.warn('[HeteroSkillSync] Rejected unsafe file path during staging', {
+            agentId: skillSet.agentId,
+            path: file.path,
+            skill: skill.name,
+          });
+          continue;
+        }
+
+        const targetPath = path.posix.join(skillStagingDir, safeRelPath);
+        if (!isPathStrictlyInside(skillStagingDir, targetPath)) {
+          throw new Error(`Unsafe staged file path for skill ${skill.name}: ${file.path}`);
+        }
+
+        const writePath = file.encoding === 'base64' ? `${targetPath}.lobehub-b64` : targetPath;
+        const writeCall = await callDeviceTool(
+          deviceGateway,
+          address,
+          LocalSystemApiName.writeFile,
+          {
+            content: file.content,
+            path: writePath,
+          },
+        );
+        if (writeCall.offline) return 'device-offline';
+        if (!writeCall.result.success) {
+          throw new Error(
+            `Failed to stage skill file ${writePath}: ${writeCall.result.error || writeCall.result.content || 'unknown error'}`,
+          );
+        }
+        stagedAnyFile = true;
+
+        if (file.encoding === 'base64') {
+          binaryDecodes.push({ b64Path: writePath, targetPath });
+        }
+      }
     }
 
-    for (const file of skill.files) {
-      const safeRelPath = relativeSkillFilePath(file.path);
-      if (!safeRelPath) {
-        console.warn('[HeteroSkillSync] Rejected unsafe file path during staging', {
-          agentId: skillSet.agentId,
-          path: file.path,
-          skill: skill.name,
-        });
-        continue;
+    // 4. Decode any base64-staged binary resources via short runCommand(s).
+    if (binaryDecodes.length > 0) {
+      const decodeStatements = binaryDecodes.map(
+        ({ b64Path, targetPath }) =>
+          `(base64 -d ${shellQuote(b64Path)} > ${shellQuote(targetPath)} 2>/dev/null || base64 -D ${shellQuote(b64Path)} > ${shellQuote(targetPath)}) && rm -f ${shellQuote(b64Path)}`,
+      );
+      const decoded = await runChunkedCommands(
+        deviceGateway,
+        address,
+        decodeStatements,
+        workingDirectory,
+      );
+      if (decoded.offline) return 'device-offline';
+    }
+
+    // 5. Atomically swap staged dirs, remove de-listed managed dirs, and remove ONLY our staging dir.
+    const commitStatements: string[] = [];
+    if (toStage.length > 0 || toRemove.length > 0) {
+      commitStatements.push(`mkdir -p ${shellQuote(skillsDir)}`);
+    }
+
+    for (const { isManagedUpdate, skill } of toStage) {
+      const stagedDir = path.posix.join(stagingRoot, skill.name);
+      const destDir = path.posix.join(skillsDir, skill.name);
+      if (
+        !isPathStrictlyInside(skillsDir, destDir) ||
+        !isPathStrictlyInside(stagingRoot, stagedDir)
+      ) {
+        throw new Error(`Unsafe skill swap path: ${skill.name}`);
       }
 
-      const targetPath = path.posix.join(skillStagingDir, safeRelPath);
-      if (!isPathStrictlyInside(skillStagingDir, targetPath)) {
-        throw new Error(`Unsafe staged file path for skill ${skill.name}: ${file.path}`);
-      }
-
-      const writePath = file.encoding === 'base64' ? `${targetPath}.lobehub-b64` : targetPath;
-      const writeCall = await callDeviceTool(deviceGateway, address, LocalSystemApiName.writeFile, {
-        content: file.content,
-        path: writePath,
-      });
-      if (writeCall.offline) return 'device-offline';
-      if (!writeCall.result.success) {
-        throw new Error(
-          `Failed to stage skill file ${writePath}: ${writeCall.result.error || writeCall.result.content || 'unknown error'}`,
+      if (isManagedUpdate) {
+        const backupDir = path.posix.join(stagingRoot, `.bak-${skill.name}`);
+        commitStatements.push(
+          `rm -rf ${shellQuote(backupDir)} && ( [ ! -e ${shellQuote(destDir)} ] || mv ${shellQuote(destDir)} ${shellQuote(backupDir)} ) && mv ${shellQuote(stagedDir)} ${shellQuote(destDir)} && rm -rf ${shellQuote(backupDir)}`,
+        );
+      } else {
+        // Guard against a hand-placed directory appearing mid-sync: leave it untouched and report it.
+        commitStatements.push(
+          `if [ -e ${shellQuote(destDir)} ]; then printf '${SKIPPED_MARKER_PREFIX}%s\\n' ${shellQuote(skill.name)}; else mv ${shellQuote(stagedDir)} ${shellQuote(destDir)}; fi`,
         );
       }
-
-      if (file.encoding === 'base64') {
-        binaryDecodes.push({ b64Path: writePath, targetPath });
-      }
     }
-  }
 
-  // 5. Decode any base64-staged binary resources via short runCommand(s).
-  if (binaryDecodes.length > 0) {
-    const decodeStatements = binaryDecodes.map(
-      ({ b64Path, targetPath }) =>
-        `(base64 -d ${shellQuote(b64Path)} > ${shellQuote(targetPath)} 2>/dev/null || base64 -D ${shellQuote(b64Path)} > ${shellQuote(targetPath)}) && rm -f ${shellQuote(b64Path)}`,
-    );
-    const decoded = await runChunkedCommands(
+    for (const oldName of toRemove) {
+      // Defense in depth: only ever remove a directory recorded in `previousManaged`.
+      if (!Object.hasOwn(previousManaged, oldName)) continue;
+      const oldDir = path.posix.join(skillsDir, oldName);
+      if (!isPathStrictlyInside(skillsDir, oldDir)) {
+        throw new Error(`Unsafe skill removal path: ${oldName}`);
+      }
+      commitStatements.push(`rm -rf ${shellQuote(oldDir)}`);
+    }
+
+    if (stagedAnyFile) {
+      commitStatements.push(`rm -rf ${shellQuote(stagingRoot)}`);
+    }
+
+    const committed = await runChunkedCommands(
       deviceGateway,
       address,
-      decodeStatements,
+      commitStatements,
       workingDirectory,
     );
-    if (decoded === 'offline') return 'device-offline';
-  }
+    if (committed.offline) return 'device-offline';
+    stagedAnyFile = false;
 
-  // 6. Write the manifest into staging so zero JSON content is inlined into `runCommand`.
-  const nextManifest: DeviceSkillManifest = {
-    agentId: skillSet.agentId,
-    digest: skillSet.digest,
-    skills: nextManaged,
-  };
-  const manifestWrite = await callDeviceTool(deviceGateway, address, LocalSystemApiName.writeFile, {
-    content: `${JSON.stringify(nextManifest, null, 2)}\n`,
-    path: stagingManifestPath,
-  });
-  if (manifestWrite.offline) return 'device-offline';
-  if (!manifestWrite.result.success) {
-    throw new Error(
-      `Failed to write staged skill manifest: ${manifestWrite.result.error || manifestWrite.result.content || 'unknown error'}`,
+    // 6. Drop any skill whose destination appeared mid-sync so it is never recorded as managed.
+    const midSyncSkipped = parseSkippedSkillNames(committed.stdout);
+    for (const skippedName of midSyncSkipped) {
+      console.warn('[HeteroSkillSync] Skipped skill whose destination appeared mid-sync', {
+        agentId: skillSet.agentId,
+        name: skippedName,
+        skillsDir,
+      });
+      delete nextManaged[skippedName];
+    }
+
+    // 7. Write the manifest LAST using the digest of what is actually managed on disk.
+    const nextManifest: DeviceSkillManifest = {
+      agentId: skillSet.agentId,
+      digest: digestManagedMap(nextManaged),
+      skills: nextManaged,
+    };
+
+    const manifestWrite = await callDeviceTool(
+      deviceGateway,
+      address,
+      LocalSystemApiName.writeFile,
+      {
+        content: `${JSON.stringify(nextManifest, null, 2)}\n`,
+        path: manifestPath,
+      },
     );
-  }
-
-  // 7. Atomically swap staged dirs into place, remove de-listed managed dirs, and move manifest last.
-  const commitStatements: string[] = [`mkdir -p ${shellQuote(skillsDir)}`];
-
-  for (const { isManagedUpdate, skill } of toStage) {
-    const stagedDir = path.posix.join(stagingRoot, skill.name);
-    const destDir = path.posix.join(skillsDir, skill.name);
-    if (
-      !isPathStrictlyInside(skillsDir, destDir) ||
-      !isPathStrictlyInside(stagingRoot, stagedDir)
-    ) {
-      throw new Error(`Unsafe skill swap path: ${skill.name}`);
-    }
-
-    if (isManagedUpdate) {
-      const backupDir = path.posix.join(stagingRoot, `.bak-${skill.name}`);
-      commitStatements.push(
-        `rm -rf ${shellQuote(backupDir)} && ( [ ! -e ${shellQuote(destDir)} ] || mv ${shellQuote(destDir)} ${shellQuote(backupDir)} ) && mv ${shellQuote(stagedDir)} ${shellQuote(destDir)} && rm -rf ${shellQuote(backupDir)}`,
-      );
-    } else {
-      // Guard against a hand-placed directory appearing between listFiles and swap.
-      commitStatements.push(
-        `if [ ! -e ${shellQuote(destDir)} ]; then mv ${shellQuote(stagedDir)} ${shellQuote(destDir)}; fi`,
+    if (manifestWrite.offline) return 'device-offline';
+    if (!manifestWrite.result.success) {
+      throw new Error(
+        `Failed to write skill manifest: ${manifestWrite.result.error || manifestWrite.result.content || 'unknown error'}`,
       );
     }
+
+    return 'synced';
+  } catch (error) {
+    await cleanupOwnStagingDir();
+    throw error;
   }
-
-  for (const oldName of toRemove) {
-    const oldDir = path.posix.join(skillsDir, oldName);
-    if (!isPathStrictlyInside(skillsDir, oldDir)) {
-      throw new Error(`Unsafe skill removal path: ${oldName}`);
-    }
-    commitStatements.push(`rm -rf ${shellQuote(oldDir)}`);
-  }
-
-  commitStatements.push(`mv -f ${shellQuote(stagingManifestPath)} ${shellQuote(manifestPath)}`);
-  commitStatements.push(`rm -rf ${shellQuote(stagingRoot)}`);
-
-  const committed = await runChunkedCommands(
-    deviceGateway,
-    address,
-    commitStatements,
-    workingDirectory,
-  );
-  if (committed === 'offline') return 'device-offline';
-
-  return 'synced';
 };

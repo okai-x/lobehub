@@ -24,15 +24,20 @@ const isEntryFor = (identifier: string): SQL =>
   sql`(e.value = to_jsonb(${identifier}::text) OR (jsonb_typeof(e.value) = 'object' AND e.value->>'identifier' = ${identifier}))`;
 
 /**
- * The caller's own agents: created by them (not just visible in the workspace),
- * real agents plus the inbox. Includes heterogeneous agents so installed skills
- * can be added to them and synced to their execution device.
+ * The caller's own agents that run LobeHub skills: created by them (not just
+ * visible in the workspace), real agents plus the inbox, either native LobeHub
+ * agents or Claude Code heterogeneous agents (whose enabled skills sync to
+ * `<workingDir>/.claude/skills/`). Other heterogeneous providers are excluded.
  */
 const ownPluginAgents = (ctx: AgentModelContext): SQL | undefined =>
   and(
     ctx.ownership(),
     eq(agents.userId, ctx.userId),
     or(isNull(agents.virtual), eq(agents.virtual, false), eq(agents.slug, INBOX_SESSION_ID)),
+    or(
+      sql`COALESCE(jsonb_typeof(${agents.agencyConfig}->'heterogeneousProvider'), '') <> 'object'`,
+      sql`${agents.agencyConfig}->'heterogeneousProvider'->>'type' = 'claude-code'`,
+    ),
   );
 
 /**

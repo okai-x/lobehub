@@ -10,11 +10,11 @@ import { safeMatterOptions } from '@/server/utils/safeMatterOptions';
 import type { DeviceSkill, DeviceSkillFile, DeviceSkillManifest } from './types';
 
 export const SKILLS_RELATIVE_DIR = '.claude/skills';
-export const STAGING_DIR_NAME = '.lobehub-staging';
+export const STAGING_DIR_PREFIX = '.lobehub-staging-';
 export const MANIFEST_FILE_NAME = '.lobehub-skills.json';
 
 const SKILL_DIR_NAME_PATTERN = /^[a-z0-9._-]+$/;
-const RESERVED_DIR_NAMES = new Set(['.', '..', STAGING_DIR_NAME, MANIFEST_FILE_NAME]);
+const RESERVED_DIR_NAMES = new Set(['.', '..', '.lobehub-staging', MANIFEST_FILE_NAME]);
 const FRONTMATTER_BLOCK_PATTERN = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
 
 const compareStrings = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -35,7 +35,12 @@ export const skillDirectoryName = (identifier: string): string | null => {
   }
 
   const candidate = identifier.replace(/^(user-skills|agent-skills):/i, '$1-').toLowerCase();
-  if (!candidate || RESERVED_DIR_NAMES.has(candidate) || !SKILL_DIR_NAME_PATTERN.test(candidate)) {
+  if (
+    !candidate ||
+    RESERVED_DIR_NAMES.has(candidate) ||
+    candidate.startsWith(STAGING_DIR_PREFIX) ||
+    !SKILL_DIR_NAME_PATTERN.test(candidate)
+  ) {
     return null;
   }
 

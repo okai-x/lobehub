@@ -79,6 +79,7 @@ export const buildAgentProfileTabOptions = ({
   permissionSupported = false,
   selfLearningSupported,
   shareSupported,
+  skillsSupported,
   heterogeneous,
   webhookSupported = false,
 }: {
@@ -109,9 +110,14 @@ export const buildAgentProfileTabOptions = ({
   selfLearningSupported: boolean;
   shareSupported: boolean;
   /**
-   * Heterogeneous agents (Claude Code, Codex, …) bring their own tools and knowledge,
-   * so the tools and knowledge pages stay hidden while skills remain configurable for
-   * non-hosted agents (synced to the bound device).
+   * LobeHub library skills reach this agent (`skills`): every LobeHub agent, and a
+   * Claude Code heterogeneous agent (synced to `<workingDir>/.claude/skills/`).
+   * Defaults to `!heterogeneous`.
+   */
+  skillsSupported?: boolean;
+  /**
+   * Heterogeneous agents (Claude Code, Codex, …) bring their own tools and knowledge;
+   * tools and knowledge stay hidden, while skills follow `skillsSupported` (Claude Code only).
    */
   heterogeneous: boolean;
   /** Generic webhooks are switched on for this member (`webhook`). */
@@ -131,7 +137,8 @@ export const buildAgentProfileTabOptions = ({
   // Where a hosted agent's runs wait for it, and the keys it takes them with.
   const showInbox = (canConfigure && hosted) || active === 'inbox';
   const showTools = (canConfigure && !heterogeneous) || active === 'tools';
-  const showSkills = (canConfigure && !hosted) || active === 'skills';
+  const showSkills =
+    (canConfigure && !hosted && (skillsSupported ?? !heterogeneous)) || active === 'skills';
   const showOpening = (canConfigure && openingSupported) || active === 'opening';
   const showGraph = (canConfigure && graphSupported) || active === 'graph';
   // A hosted agent already lives on its own platform, with its own presence there: LobeHub reaches
