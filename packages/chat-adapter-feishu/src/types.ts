@@ -1,3 +1,5 @@
+import type { LarkDocCommentRef } from './docComment';
+
 /**
  * Lark/Feishu adapter configuration.
  */
@@ -21,9 +23,9 @@ export interface LarkAdapterConfig {
 }
 
 /**
- * Lark thread ID components.
+ * Lark IM chat or topic thread ID components.
  */
-export interface LarkThreadId {
+export interface LarkChatThreadId {
   /** Lark chat ID (group or P2P) */
   chatId: string;
   /**
@@ -34,6 +36,7 @@ export interface LarkThreadId {
    * back from the legacy 2-segment threadId format for backward compat.
    */
   chatType?: 'p2p' | 'group';
+  kind?: 'chat';
   /** Platform variant */
   platform: 'lark' | 'feishu';
   /**
@@ -48,6 +51,22 @@ export interface LarkThreadId {
    */
   threadId?: string;
 }
+
+/**
+ * Lark cloud document / sheet / Base comment thread ID components.
+ */
+export interface LarkDocCommentThreadId {
+  /** Document / file token (mirrors `ref.fileToken` for allowlist matching). */
+  chatId: string;
+  kind: 'doc-comment';
+  platform: 'lark' | 'feishu';
+  ref: LarkDocCommentRef;
+}
+
+/**
+ * Lark thread ID components.
+ */
+export type LarkThreadId = LarkChatThreadId | LarkDocCommentThreadId;
 
 /**
  * Lark sender info from im.message.receive_v1 event.
@@ -126,7 +145,7 @@ export interface LarkMessageEvent {
 export interface LarkWebhookPayload {
   challenge?: string;
   encrypt?: string;
-  event?: LarkMessageEvent;
+  event?: LarkMessageEvent | Record<string, unknown>;
   header?: LarkEventHeader;
   /** Verification token — present at top level in url_verification events */
   token?: string;

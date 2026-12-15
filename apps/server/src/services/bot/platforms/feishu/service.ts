@@ -168,11 +168,25 @@ const parseConversationTarget = (
 
   if (isEncodedLarkThreadId(trimmed)) {
     const decoded = decodeLarkThreadId(trimmed, platform);
+    if (decoded.kind === 'doc-comment') {
+      throw new Error(
+        `Cannot use IM channel operations on a document comment thread ("${channelId}"). Document comment replies are delivered automatically.`,
+      );
+    }
     return {
       chatId: decoded.chatId,
       rootMessageId: decoded.rootMessageId,
       threadId: decoded.threadId,
     };
+  }
+
+  if (bound?.kind === 'doc-comment') {
+    if (trimmed === bound.ref.fileToken || trimmed === boundPlatformThreadId?.trim()) {
+      throw new Error(
+        `Cannot use IM channel operations on a document comment thread ("${channelId}"). Document comment replies are delivered automatically.`,
+      );
+    }
+    return { chatId: trimmed };
   }
 
   if (
@@ -351,11 +365,12 @@ export class FeishuMessageService implements MessageRuntimeService {
     expectedChatId?: string,
     expectedThreadId?: string,
   ): boolean {
+    if (!bound || bound.kind === 'doc-comment') return false;
     return (
-      Boolean(bound?.rootMessageId) &&
-      messageId === bound!.rootMessageId &&
-      (!expectedChatId || expectedChatId === bound!.chatId) &&
-      (!expectedThreadId || expectedThreadId === bound!.threadId)
+      Boolean(bound.rootMessageId) &&
+      messageId === bound.rootMessageId &&
+      (!expectedChatId || expectedChatId === bound.chatId) &&
+      (!expectedThreadId || expectedThreadId === bound.threadId)
     );
   }
 
@@ -776,12 +791,18 @@ export class FeishuMessageService implements MessageRuntimeService {
 
     const trimmed = params.threadId.trim();
     const bound = this.decodeBoundThread();
+    const boundChat = bound?.kind === 'doc-comment' ? undefined : bound;
 
     let replyTarget: LarkThreadReplyTarget;
-    let fallbackChatId = bound?.chatId ?? trimmed;
+    let fallbackChatId = boundChat?.chatId ?? trimmed;
 
     if (isEncodedLarkThreadId(trimmed)) {
       const decoded = decodeLarkThreadId(trimmed, this.platformName);
+      if (decoded.kind === 'doc-comment') {
+        throw new Error(
+          `Cannot reply to Lark thread "${params.threadId}": document comment threads are not IM topic threads.`,
+        );
+      }
       const selected = selectLarkThreadReplyTarget({
         rootMessageId: decoded.rootMessageId,
         threadId: decoded.threadId,
@@ -791,7 +812,7 @@ export class FeishuMessageService implements MessageRuntimeService {
       }
       if (
         decoded.rootMessageId &&
-        !this.isTrustedBoundRoot(bound, decoded.rootMessageId, decoded.chatId, decoded.threadId)
+        !this.isTrustedBoundRoot(boundChat, decoded.rootMessageId, decoded.chatId, decoded.threadId)
       ) {
         await this.verifyMessageDestination(decoded.rootMessageId, {
           chatId: decoded.chatId,
@@ -803,26 +824,30 @@ export class FeishuMessageService implements MessageRuntimeService {
       fallbackChatId = decoded.chatId;
     } else if (trimmed.startsWith('omt_')) {
       replyTarget = selectLarkThreadReplyTarget({
-        rootMessageId: bound?.threadId === trimmed ? bound.rootMessageId : undefined,
+        rootMessageId: boundChat?.threadId === trimmed ? boundChat.rootMessageId : undefined,
         threadId: trimmed,
       })!;
-    } else if (bound) {
-      if (!this.isTrustedBoundRoot(bound, trimmed, bound.chatId, bound.threadId)) {
+    } else if (boundChat) {
+      if (!this.isTrustedBoundRoot(boundChat, trimmed, boundChat.chatId, boundChat.threadId)) {
         await this.verifyMessageDestination(trimmed, {
-          chatId: bound.chatId,
+          chatId: boundChat.chatId,
           label: 'Explicit thread target message',
-          threadId: bound.threadId,
+          threadId: boundChat.threadId,
         });
       }
       replyTarget = {
         fallbackMessageId:
-          bound.threadId && bound.rootMessageId && bound.rootMessageId !== trimmed
-            ? bound.rootMessageId
+          boundChat.threadId && boundChat.rootMessageId && boundChat.rootMessageId !== trimmed
+            ? boundChat.rootMessageId
             : undefined,
         messageId: trimmed,
-        replyInThread: Boolean(bound.threadId),
-        ...(bound.threadId ? { threadId: bound.threadId } : {}),
+        replyInThread: Boolean(boundChat.threadId),
+        ...(boundChat.threadId ? { threadId: boundChat.threadId } : {}),
       };
+    } else if (bound?.kind === 'doc-comment') {
+      throw new Error(
+        `Cannot use IM thread replies on a document comment thread ("${params.threadId}").`,
+      );
     } else {
       replyTarget = { messageId: trimmed, replyInThread: false };
     }

@@ -51,12 +51,15 @@ describe('FEISHU_BOT_SCOPES', () => {
     for (const item of FEISHU_BOT_SCOPES) expect(item.reason.length).toBeGreaterThan(0);
   });
 
-  it('covers sender names and the app-owner lookup', () => {
+  it('covers sender names, the app-owner lookup, and document comments', () => {
     expect(REQUIRED).toEqual(
       expect.arrayContaining([
         'contact:user.base:readonly',
         'contact:contact.base:readonly',
         'application:application:self_manage',
+        'docs:document.comment:read',
+        'docs:document.comment:create',
+        'docs:document.comment:update',
       ]),
     );
   });

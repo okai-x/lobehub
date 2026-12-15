@@ -453,4 +453,55 @@ describe('formatBotPlatformContext', () => {
       formatBotPlatformContext(base),
     );
   });
+
+  it('describes a cloud document comment thread with file link, plain-text constraint, and readDocument hint for docx', () => {
+    const result = formatBotPlatformContext({
+      canReadHistory: false,
+      documentComment: {
+        fileToken: 'doxcn123',
+        fileType: 'docx',
+        fileUrl: 'https://feishu.cn/docx/doxcn123',
+      },
+      platformName: 'Feishu',
+      supportsMarkdown: false,
+    });
+
+    expect(result).toContain('replying inside a **Feishu** cloud document (docx) comment thread');
+    expect(result).toContain(
+      '<document_comment file_type="docx" file_token="doxcn123" file_url="https://feishu.cn/docx/doxcn123">',
+    );
+    expect(result).toContain('plain text');
+    expect(result).toContain('Markdown tables');
+    expect(result).toContain('readDocument');
+    expect(result).toContain('Do NOT call `readMessages`');
+  });
+
+  it('describes sheet and bitable comment threads with their file type and link', () => {
+    const sheet = formatBotPlatformContext({
+      canReadHistory: false,
+      documentComment: {
+        fileToken: 'shtcn1',
+        fileType: 'sheet',
+        fileUrl: 'https://feishu.cn/sheets/shtcn1',
+      },
+      platformName: 'Feishu',
+      supportsMarkdown: false,
+    });
+    expect(sheet).toContain('spreadsheet (sheet) comment thread');
+    expect(sheet).toContain('https://feishu.cn/sheets/shtcn1');
+    expect(sheet).not.toContain('readDocument');
+
+    const bitable = formatBotPlatformContext({
+      canReadHistory: false,
+      documentComment: {
+        fileToken: 'bascn1',
+        fileType: 'bitable',
+        fileUrl: 'https://larksuite.com/base/bascn1',
+      },
+      platformName: 'Lark',
+      supportsMarkdown: false,
+    });
+    expect(bitable).toContain('Base (bitable) comment thread');
+    expect(bitable).toContain('https://larksuite.com/base/bascn1');
+  });
 });

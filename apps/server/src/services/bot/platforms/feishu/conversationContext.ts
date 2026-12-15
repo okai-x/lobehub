@@ -1,9 +1,18 @@
-import type { LarkApiClient, LarkWireMessage } from '@lobechat/chat-adapter-feishu';
+import type {
+  LarkApiClient,
+  LarkComment,
+  LarkCommentReply,
+  LarkDocCommentRef,
+  LarkWireMessage,
+} from '@lobechat/chat-adapter-feishu';
 import {
   decodeLarkThreadId,
+  defaultLarkTenantDomain,
+  fileUrlFor,
   LarkApiError,
   larkErrorCode,
   projectLarkRestMessage,
+  renderCommentReplyText,
 } from '@lobechat/chat-adapter-feishu';
 import { escapeXmlAttr } from '@lobechat/prompts';
 import debug from 'debug';
@@ -25,6 +34,7 @@ const MAX_TOTAL_XML_CHARS = 12_000;
 const PERMISSION_BREAKER_TTL_SECONDS = 10 * 60;
 
 const HISTORY_PERMISSION_ERROR_CODES = new Set([230_027, 230_073, 99_991_672]);
+const DOC_COMMENT_PERMISSION_ERROR_CODES = new Set([1_069_303, 99_991_672]);
 
 const appPermissionBreaker = createBoundedMemoryCache<true>(200);
 const containerPermissionBreaker = createBoundedMemoryCache<true>(1000);
@@ -268,6 +278,257 @@ const emitTelemetry = (
   });
 };
 
+const renderDocCommentWindow = (
+  meta: {
+    commentId: string;
+    fileToken: string;
+    fileType: string;
+    fileUrl: string;
+    isWhole?: boolean;
+    quote?: string;
+  },
+  entries: readonly FeishuContextMessageEntry[],
+  hasOlder: boolean,
+  boundary: string,
+): string => {
+  const attrs = [
+    ['file_type', meta.fileType],
+    ['file_token', meta.fileToken],
+    ['file_url', meta.fileUrl],
+    ['comment_id', meta.commentId],
+    ['is_whole', meta.isWhole ? 'true' : undefined],
+    ['boundary', boundary],
+  ]
+    .flatMap(([key, value]) => (value === undefined ? [] : `${key}="${escapeXmlAttr(value)}"`))
+    .join(' ');
+  const lines = [`<doc_comment_context ${attrs}>`];
+  if (meta.quote) {
+    lines.push(
+      `<doc_quote boundary="${boundary}">\n${meta.quote}\n</doc_quote boundary="${boundary}">`,
+    );
+  }
+  if (hasOlder) lines.push(`<channel_gap boundary="${boundary}" />`);
+  for (const entry of entries) {
+    lines.push(formatChannelMessage(entry, boundary));
+  }
+  lines.push(`</doc_comment_context boundary="${boundary}">`);
+  return lines.join('\n');
+};
+
+export function renderFeishuDocCommentContextXml(
+  meta: {
+    commentId: string;
+    fileToken: string;
+    fileType: string;
+    fileUrl: string;
+    isWhole?: boolean;
+    quote?: string;
+  },
+  entries: readonly FeishuContextMessageEntry[],
+  options: {
+    maxTotalChars?: number;
+    nextBoundaryToken?: () => string;
+  } = {},
+): RenderedFeishuConversationContext {
+  const maxTotalChars = options.maxTotalChars ?? MAX_TOTAL_XML_CHARS;
+  const clippedQuote = meta.quote ? clipCodePoints(meta.quote, MAX_MESSAGE_CHARS).text : undefined;
+  const windowEntries = entries.map((entry) => ({
+    ...entry,
+    from: boundDisplayName(entry.from),
+  }));
+  const normalizedMeta = { ...meta, quote: clippedQuote };
+
+  const fragments = [
+    meta.commentId,
+    meta.fileToken,
+    meta.fileType,
+    meta.fileUrl,
+    ...(clippedQuote ? [clippedQuote] : []),
+    ...collectBoundaryCheckFragments(windowEntries),
+  ];
+  const boundary = createCollisionFreeBoundary(fragments, options.nextBoundaryToken);
+
+  let hasOlder = false;
+  let xml = renderDocCommentWindow(normalizedMeta, windowEntries, hasOlder, boundary);
+
+  while (xml.length > maxTotalChars && windowEntries.length > 0) {
+    windowEntries.shift();
+    hasOlder = true;
+    xml = renderDocCommentWindow(normalizedMeta, windowEntries, hasOlder, boundary);
+  }
+
+  if (xml.length > maxTotalChars) {
+    const withoutQuote = { ...normalizedMeta, quote: undefined };
+    xml = renderDocCommentWindow(withoutQuote, [], hasOlder, boundary);
+    if (xml.length > maxTotalChars) return { renderedCount: 0 };
+  }
+
+  return { renderedCount: windowEntries.length, xml };
+}
+
+const commentReplyTimestampMs = (ts?: number): number => {
+  if (!ts || !Number.isFinite(ts)) return Date.now();
+  return ts < 1e12 ? ts * 1000 : ts;
+};
+
+async function fetchDocCommentContext(
+  runtime: FeishuConversationContextRuntime,
+  ref: LarkDocCommentRef,
+  params: InboundConversationContextParams,
+  startedAt: number,
+): Promise<InboundConversationContextResult> {
+  const { api, applicationId, platform, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = runtime;
+  const controller = new AbortController();
+  const forwardCallerAbort = () => {
+    controller.abort(
+      params.signal?.reason ?? new DOMException('Doc comment context fetch aborted', 'AbortError'),
+    );
+  };
+  if (params.signal) {
+    if (params.signal.aborted) {
+      emitTelemetry(startedAt, 'timeout', 0);
+      return { hasHistoryAccess: true };
+    }
+    params.signal.addEventListener('abort', forwardCallerAbort, { once: true });
+  }
+  const timeoutHandle = setTimeout(() => {
+    controller.abort(new DOMException('Doc comment context fetch timed out', 'AbortError'));
+  }, timeoutMs);
+
+  try {
+    const fetchRace = await raceWithAbort(
+      Promise.allSettled([
+        api.getComment(ref, { signal: controller.signal }),
+        api.listCommentReplies(ref, { signal: controller.signal }),
+      ]),
+      controller.signal,
+    );
+    if (fetchRace.aborted) {
+      emitTelemetry(startedAt, 'timeout', 0);
+      return { hasHistoryAccess: true };
+    }
+
+    const [commentResult, repliesResult] = fetchRace.value;
+    const comment: LarkComment | null =
+      commentResult.status === 'fulfilled' ? commentResult.value : null;
+    const replies: LarkCommentReply[] | undefined =
+      repliesResult.status === 'fulfilled' ? repliesResult.value : comment?.replies;
+
+    if (commentResult.status === 'rejected' && repliesResult.status === 'rejected') {
+      const commentCode = larkErrorCode(commentResult.reason);
+      const repliesCode = larkErrorCode(repliesResult.reason);
+      if (
+        (commentCode !== undefined && DOC_COMMENT_PERMISSION_ERROR_CODES.has(commentCode)) ||
+        (repliesCode !== undefined && DOC_COMMENT_PERMISSION_ERROR_CODES.has(repliesCode))
+      ) {
+        emitTelemetry(startedAt, 'denied', 0);
+        return { hasHistoryAccess: false };
+      }
+      console.error(
+        `[bot-platform:${platform}:context] doc comment fetch failed for ${ref.fileType}:${ref.fileToken}:${ref.commentId}:`,
+        repliesResult.reason,
+      );
+      emitTelemetry(startedAt, 'error', 0);
+      return { hasHistoryAccess: true };
+    }
+
+    const limit = params.limit ?? DEFAULT_WINDOW_LIMIT;
+    const eligibleReplies = (replies ?? []).filter((reply) => {
+      if (reply.replyId && params.excludedMessageIds.has(reply.replyId)) return false;
+      return true;
+    });
+    const windowedReplies =
+      eligibleReplies.length > limit ? eligibleReplies.slice(-limit) : eligibleReplies;
+
+    // Collect every human open_id (authors + mentioned users) so display names
+    // resolve via contact/cache without ever calling group `listChatMembers`.
+    const uniqueOpenIds = new Set<string>();
+    for (const reply of windowedReplies) {
+      if (reply.userId) uniqueOpenIds.add(reply.userId);
+      for (const el of reply.content.elements) {
+        if (el.type === 'person' && el.person.user_id) uniqueOpenIds.add(el.person.user_id);
+      }
+    }
+
+    const nameById = new Map<string, { isBot: boolean; isSelf: boolean; name: string }>();
+    if (uniqueOpenIds.size > 0) {
+      const openIdList = [...uniqueOpenIds];
+      const syntheticItems: LarkWireMessage[] = openIdList.map((id) => ({
+        sender: { id, sender_type: id.startsWith('ou_') ? 'user' : 'app' },
+      }));
+      const authorsRace = await raceWithAbort(
+        resolveFeishuMessageAuthors(syntheticItems, {
+          api,
+          applicationId,
+          callerAgentId: params.callerAgentId,
+          callerAgentVisibility: params.callerAgentVisibility,
+          currentAgentName: params.currentAgentName,
+          db: params.db,
+          platform,
+          signal: controller.signal,
+          userId: params.userId,
+          workspaceId: params.workspaceId,
+        }),
+        controller.signal,
+      );
+      if (!authorsRace.aborted) {
+        openIdList.forEach((id, index) => {
+          const resolved = authorsRace.value[index];
+          if (resolved) {
+            nameById.set(id, {
+              isBot: resolved.isBot,
+              isSelf: resolved.isSelf,
+              name: resolved.name,
+            });
+          }
+        });
+      }
+    }
+
+    const entries: FeishuContextMessageEntry[] = [];
+    for (const reply of windowedReplies) {
+      const text = renderCommentReplyText(reply, {
+        resolveUserName: (id) => nameById.get(id)?.name,
+      });
+      if (!text) continue;
+      const authorInfo = reply.userId ? nameById.get(reply.userId) : undefined;
+      const clipped = clipCodePoints(text, MAX_MESSAGE_CHARS);
+      entries.push({
+        authorId: reply.userId ?? '',
+        body: clipped.text,
+        from: authorInfo?.name ?? reply.userId ?? 'Unknown',
+        id: reply.replyId || ref.commentId,
+        isBot: authorInfo?.isBot ?? false,
+        isSelf: authorInfo?.isSelf ?? false,
+        time: new Date(commentReplyTimestampMs(reply.createTime)).toISOString(),
+        truncated: clipped.truncated,
+      });
+    }
+
+    const includeQuote =
+      (ref.fileType === 'doc' || ref.fileType === 'docx') && Boolean(comment?.quote?.trim());
+    const fileUrl = fileUrlFor(ref, defaultLarkTenantDomain(platform));
+
+    const { renderedCount, xml: promptXml } = renderFeishuDocCommentContextXml(
+      {
+        commentId: ref.commentId,
+        fileToken: ref.fileToken,
+        fileType: ref.fileType,
+        fileUrl,
+        isWhole: comment?.isWhole,
+        quote: includeQuote ? comment?.quote?.trim() : undefined,
+      },
+      entries,
+    );
+
+    emitTelemetry(startedAt, promptXml ? 'injected' : 'empty', renderedCount);
+    return { hasHistoryAccess: true, ...(promptXml ? { promptXml } : undefined) };
+  } finally {
+    clearTimeout(timeoutHandle);
+    params.signal?.removeEventListener('abort', forwardCallerAbort);
+  }
+}
+
 /**
  * Fetch a stateless, trigger-bounded sliding window of recent Feishu/Lark
  * group or topic-thread messages (`create_time <= upToTimestampMs`).
@@ -283,6 +544,10 @@ export async function fetchFeishuConversationContext(
   const startedAt = Date.now();
   const { api, applicationId, platform, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = runtime;
   const decoded = decodeLarkThreadId(params.platformThreadId, platform);
+
+  if (decoded.kind === 'doc-comment') {
+    return fetchDocCommentContext(runtime, decoded.ref, params, startedAt);
+  }
 
   // Require positive group identification: skip P2P DMs and legacy untyped
   // 2-segment IDs (`feishu:oc_xxx`) whose chat type is unknown.

@@ -111,6 +111,9 @@ LobeHub 支持两种 Lark 机器人连接模式：
         "application:application:self_manage",
         "contact:contact.base:readonly",
         "contact:user.base:readonly",
+        "docs:document.comment:create",
+        "docs:document.comment:read",
+        "docs:document.comment:update",
         "docx:document:readonly",
         "im:chat:readonly",
         "im:message",
@@ -182,13 +185,18 @@ LobeHub 支持两种 Lark 机器人连接模式：
   - **WebSocket（推荐）** — 选择 **Use long connection to receive events** 并保存。请确保 LobeHub 中的渠道配置已保存且机器人保持连接；此模式不需要公网 Request URL。
   - **Webhook** — 选择 **Send events to developer server**，将从 LobeHub 复制的 **Event Subscription URL** 粘贴到 **Request URL** 字段。平台会自动验证端点。
 
-  ### 添加消息事件
+  ### 添加消息和评论事件
 
   添加以下事件：
 
   - `im.message.receive_v1` — 当收到消息时触发
+  - `drive.notice.comment_add_v1` — 当机器人在云文档、电子表格或多维表格评论中被 `@` 时触发
 
-  这将使您的应用能够接收消息并将其转发到 LobeHub。
+  这将使您的应用能够接收消息和文档评论并将其转发到 LobeHub。
+
+  <Callout type={'info'}>
+    若要让机器人在云文档、电子表格或多维表格评论中响应 `@` 提及，请确保机器人拥有对应文档的访问权限（将应用添加为协作者，或通过知识库 / 文件夹授权；如需机器人修改数据，请授予编辑权限）。
+  </Callout>
 
   ![](/blog/assets313dfd5108d6fade542c846a87e2aa5a.webp)
 

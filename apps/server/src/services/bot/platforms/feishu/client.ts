@@ -1,15 +1,23 @@
 import {
   createLarkAdapter,
   decodeLarkThreadId,
+  defaultLarkTenantDomain,
+  deleteDocCommentReply,
+  type DocCommentDeliveryMetadata,
   downloadMediaFromRawMessage,
+  editDocCommentReply,
+  fileUrlFor,
   LarkApiClient,
+  type LarkDocCommentRef,
   type LarkRawMessage,
+  postDocCommentReply,
   projectLarkRestMessage,
   replyLarkText,
   resolveLarkThreadReplyTarget,
   selectLarkThreadReplyTarget,
   toFeishuEmojiType,
 } from '@lobechat/chat-adapter-feishu';
+import type { BotDocumentCommentContext } from '@lobechat/prompts';
 import type { Chat as ChatBot, Message } from 'chat';
 import debug from 'debug';
 
@@ -23,7 +31,9 @@ import {
 } from '@/server/services/gateway/runtimeStatus';
 
 import { getOriginMessageId } from '../../mergeMessages';
+import { renderWorkingPlaceholder } from '../../replyTemplate';
 import { summarizeAttachmentFailures, warnAttachmentFailures } from '../attachmentDelivery';
+import type { BotReplyLocale } from '../const';
 import { stripMarkdown } from '../stripMarkdown';
 import {
   type BotCredentialErrorCode,
@@ -126,6 +136,54 @@ function originTriggerMessageId(messageId?: string): string | undefined {
   return getOriginMessageId({ id: trimmed }).trim() || undefined;
 }
 
+function docCommentContextFor(
+  domain: 'lark' | 'feishu',
+  platformThreadId: string,
+): BotDocumentCommentContext | undefined {
+  const decoded = decodeLarkThreadId(platformThreadId, domain);
+  if (decoded.kind !== 'doc-comment') return undefined;
+  return {
+    fileToken: decoded.ref.fileToken,
+    fileType: decoded.ref.fileType,
+    fileUrl: fileUrlFor(decoded.ref, defaultLarkTenantDomain(domain)),
+  };
+}
+
+function progressPlaceholderFor(
+  domain: 'lark' | 'feishu',
+  platformThreadId: string,
+  replyLocale: BotReplyLocale,
+): string | undefined {
+  if (decodeLarkThreadId(platformThreadId, domain).kind !== 'doc-comment') return undefined;
+  return renderWorkingPlaceholder(replyLocale);
+}
+
+function createDocCommentMessenger(api: LarkApiClient, ref: LarkDocCommentRef): PlatformMessenger {
+  let cachedMeta: DocCommentDeliveryMetadata | undefined;
+  return {
+    createMessage: async (content) => {
+      const text = messengerContentText(content);
+      if (!text.trim()) return undefined;
+      const result = await postDocCommentReply(api, ref, text, cachedMeta);
+      cachedMeta = result.meta;
+      if (result.messageIds.length > 0) {
+        return { messageId: result.messageId, messageIds: result.messageIds };
+      }
+    },
+    deleteMessage: async (messageId) => {
+      await deleteDocCommentReply(api, ref, messageId);
+    },
+    editMessage: async (messageId, content) => {
+      const text = messengerContentText(content);
+      if (!text.trim()) return { messageId, messageIds: [messageId] };
+      const result = await editDocCommentReply(api, ref, messageId, text);
+      return { messageId: result.messageId, messageIds: result.messageIds };
+    },
+    // Cloud document comments do not support emoji reactions.
+    removeReaction: async () => {},
+  };
+}
+
 function createMessenger(
   config: BotProviderConfig,
   domain: 'lark' | 'feishu',
@@ -134,6 +192,9 @@ function createMessenger(
 ): PlatformMessenger {
   const api = new LarkApiClient(config.applicationId, config.credentials.appSecret, domain);
   const decoded = decodeLarkThreadId(platformThreadId, domain);
+  if (decoded.kind === 'doc-comment') {
+    return createDocCommentMessenger(api, decoded.ref);
+  }
   const chatId = decoded.chatId;
   const replyTarget = selectLarkThreadReplyTarget({
     rootMessageId: decoded.rootMessageId,
@@ -313,7 +374,7 @@ async function feishuExtractFiles(
   identity: FeishuExtractIdentityContext,
 ): Promise<AttachmentSource[] | undefined> {
   const raw = (message as any).raw as LarkRawMessage | undefined;
-  if (!raw) return undefined;
+  if (!raw || raw.message_type === 'doc_comment') return undefined;
 
   log('extractFiles: msgId=%s, message_type=%s', (message as any).id, raw.message_type);
 
@@ -565,8 +626,18 @@ class FeishuWebhookClient implements PlatformClient {
     );
   }
 
+  documentCommentContext(platformThreadId: string): BotDocumentCommentContext | undefined {
+    return docCommentContextFor(this.domain, platformThreadId);
+  }
+
   extractChatId(platformThreadId: string): string {
     return extractChatId(platformThreadId);
+  }
+
+  extractConversationId(platformThreadId: string): string | undefined {
+    const decoded = decodeLarkThreadId(platformThreadId, this.domain);
+    if (decoded.kind === 'doc-comment') return undefined;
+    return decoded.chatId;
   }
 
   /**
@@ -574,7 +645,9 @@ class FeishuWebhookClient implements PlatformClient {
    * conversation — see `./chatComposition`. Anything else stays mention-only.
    */
   async isSoloBotConversation(platformThreadId: string): Promise<boolean> {
-    return isSoloBotChat(this.api, this.config.applicationId, extractChatId(platformThreadId));
+    const decoded = decodeLarkThreadId(platformThreadId, this.domain);
+    if (decoded.kind === 'doc-comment') return false;
+    return isSoloBotChat(this.api, this.config.applicationId, decoded.chatId);
   }
 
   formatMarkdown(markdown: string): string {
@@ -590,8 +663,14 @@ class FeishuWebhookClient implements PlatformClient {
     return compositeId;
   }
 
+  progressPlaceholder(platformThreadId: string, replyLocale: BotReplyLocale): string | undefined {
+    return progressPlaceholderFor(this.domain, platformThreadId, replyLocale);
+  }
+
   shouldExpireIdleTopic(platformThreadId: string): boolean {
-    return !decodeLarkThreadId(platformThreadId, this.domain).threadId;
+    const decoded = decodeLarkThreadId(platformThreadId, this.domain);
+    if (decoded.kind === 'doc-comment') return false;
+    return !decoded.threadId;
   }
 }
 
@@ -802,8 +881,18 @@ class FeishuWSClientImpl implements PlatformClient {
     );
   }
 
+  documentCommentContext(platformThreadId: string): BotDocumentCommentContext | undefined {
+    return docCommentContextFor(this.domain, platformThreadId);
+  }
+
   extractChatId(platformThreadId: string): string {
     return extractChatId(platformThreadId);
+  }
+
+  extractConversationId(platformThreadId: string): string | undefined {
+    const decoded = decodeLarkThreadId(platformThreadId, this.domain);
+    if (decoded.kind === 'doc-comment') return undefined;
+    return decoded.chatId;
   }
 
   /**
@@ -811,7 +900,9 @@ class FeishuWSClientImpl implements PlatformClient {
    * conversation — see `./chatComposition`. Anything else stays mention-only.
    */
   async isSoloBotConversation(platformThreadId: string): Promise<boolean> {
-    return isSoloBotChat(this.api, this.config.applicationId, extractChatId(platformThreadId));
+    const decoded = decodeLarkThreadId(platformThreadId, this.domain);
+    if (decoded.kind === 'doc-comment') return false;
+    return isSoloBotChat(this.api, this.config.applicationId, decoded.chatId);
   }
 
   formatMarkdown(markdown: string): string {
@@ -827,8 +918,14 @@ class FeishuWSClientImpl implements PlatformClient {
     return compositeId;
   }
 
+  progressPlaceholder(platformThreadId: string, replyLocale: BotReplyLocale): string | undefined {
+    return progressPlaceholderFor(this.domain, platformThreadId, replyLocale);
+  }
+
   shouldExpireIdleTopic(platformThreadId: string): boolean {
-    return !decodeLarkThreadId(platformThreadId, this.domain).threadId;
+    const decoded = decodeLarkThreadId(platformThreadId, this.domain);
+    if (decoded.kind === 'doc-comment') return false;
+    return !decoded.threadId;
   }
 }
 

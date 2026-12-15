@@ -66,6 +66,20 @@ export const FEISHU_BOT_SCOPES: readonly FeishuScopeRequirement[] = [
     reason: 'GET /docx/v1/documents/:id, GET /docx/v1/documents/:id/raw_content',
     scope: 'docx:document:readonly',
   },
+  {
+    reason:
+      'event drive.notice.comment_add_v1, POST /drive/v1/files/:file_token/comments/batch_query, GET /drive/v1/files/:file_token/comments/:comment_id/replies',
+    scope: 'docs:document.comment:read',
+  },
+  {
+    reason:
+      'POST /drive/v1/files/:file_token/comments, POST /drive/v1/files/:file_token/comments/:comment_id/replies',
+    scope: 'docs:document.comment:create',
+  },
+  {
+    reason: 'PUT /drive/v1/files/:file_token/comments/:comment_id/replies/:reply_id',
+    scope: 'docs:document.comment:update',
+  },
   { reason: 'GET /wiki/v2/spaces/get_node', scope: 'wiki:wiki:readonly' },
 ];
 
