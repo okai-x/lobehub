@@ -85,6 +85,12 @@ export interface ChatTopicBotContext {
    */
   isDeviceChannelRestricted?: boolean;
   /**
+   * Whether the sender, not being the owner, may use the owner's devices because
+   * the owner opened them to every sender (`settings.devicePolicy = 'everyone'`).
+   * Never set for an unknown sender. Absent means not open to all.
+   */
+  isDeviceOpenToAll?: boolean;
+  /**
    * Whether the sender, not being the owner, is on the owner's device list
    * (`settings.devicePolicy = 'allowlist'` + `settings.deviceAllowFrom`).
    * Computed with `isOwner` in `buildBotContext`; absent means not trusted.

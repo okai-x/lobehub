@@ -115,6 +115,39 @@ describe('resolveDeviceAccessPolicy', () => {
     });
   });
 
+  describe('devices open to everyone', () => {
+    it('grants any identifiable sender', () => {
+      expect(
+        resolveDeviceAccessPolicy({ botContext: baseBotContext({ isDeviceOpenToAll: true }) }),
+      ).toEqual({ canUseDevice: true, reason: 'bot-open-to-all' });
+    });
+
+    it('keeps the more specific grants ahead of it', () => {
+      expect(
+        resolveDeviceAccessPolicy({
+          botContext: baseBotContext({ isDeviceOpenToAll: true, isDeviceTrusted: true }),
+        }),
+      ).toEqual({ canUseDevice: true, reason: 'bot-trusted' });
+    });
+
+    it('still denies in a channel outside the device channel list', () => {
+      expect(
+        resolveDeviceAccessPolicy({
+          botContext: baseBotContext({ isDeviceChannelRestricted: true, isDeviceOpenToAll: true }),
+        }),
+      ).toEqual({ canUseDevice: false, reason: 'bot-channel-restricted' });
+    });
+
+    it('still denies a shared-agent visitor', () => {
+      expect(
+        resolveDeviceAccessPolicy({
+          botContext: baseBotContext({ isDeviceOpenToAll: true }),
+          shareVisitor: { canUseDevice: false },
+        }),
+      ).toEqual({ canUseDevice: false, reason: 'share-visitor' });
+    });
+  });
+
   describe('device channel scope', () => {
     it('denies the owner in a channel outside the device channel list', () => {
       expect(

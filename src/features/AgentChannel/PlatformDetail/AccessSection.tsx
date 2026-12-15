@@ -21,7 +21,7 @@ import { SchemaField } from './SchemaField';
 import type { AccessSectionKey } from './settingsGroups';
 
 type GroupPolicy = 'allowlist' | 'disabled' | 'open';
-type DevicePolicy = 'allowlist' | 'channel' | 'owner';
+type DevicePolicy = 'allowlist' | 'channel' | 'everyone' | 'owner';
 type DeviceChannelPolicy = 'allowlist' | 'any';
 
 interface AccessSectionProps {
@@ -45,8 +45,9 @@ interface AccessSectionProps {
  * choose one stance per surface and only then shows what that choice needs: the
  * list for "approval" and "listed", the owner's ID for approving. Devices are
  * the owner's alone unless they name people in `deviceAllowFrom` or grant whole
- * channels (`devicePolicy: 'channel'`), and can otherwise be limited to the
- * channels in `deviceChannelAllowFrom`. A list stays mounted
+ * channels (`devicePolicy: 'channel'`) or open them to every sender
+ * (`devicePolicy: 'everyone'`), and can otherwise be limited to the channels in
+ * `deviceChannelAllowFrom`. A list stays mounted
  * when hidden so a saved list is never dropped by a save.
  */
 export const AccessSection = memo<AccessSectionProps>(
@@ -65,10 +66,12 @@ export const AccessSection = memo<AccessSectionProps>(
     const canGrantChannels = byKey.has('deviceChannelAllowFrom');
     const devicePolicy: DevicePolicy =
       settings.devicePolicy === 'allowlist' ||
+      settings.devicePolicy === 'everyone' ||
       (settings.devicePolicy === 'channel' && canGrantChannels)
         ? settings.devicePolicy
         : 'owner';
     const channelGrant = devicePolicy === 'channel';
+    const openToAll = devicePolicy === 'everyone';
     const deviceChannelPolicy: DeviceChannelPolicy =
       settings.deviceChannelPolicy === 'allowlist' ? 'allowlist' : 'any';
     const hasPeopleList = countListed(settings.allowFrom) > 0;
@@ -111,6 +114,17 @@ export const AccessSection = memo<AccessSectionProps>(
     const handleDevicePolicy = useCallback(
       (next: DevicePolicy) => {
         if (next === devicePolicy) return;
+        // Everyone who can message the bot would get the owner's machine: say
+        // so before opening it.
+        if (next === 'everyone') {
+          confirmModal({
+            content: t('channel.access.device.everyoneConfirmContent'),
+            okText: t('channel.access.device.everyoneConfirmOk'),
+            onOk: () => write({ devicePolicy: next }),
+            title: t('channel.access.device.everyoneConfirmTitle'),
+          });
+          return;
+        }
         // Channels already saved on the list, whether they limited device use or
         // sat hidden after "Any channel", would start granting every member of
         // those channels. Say so before they change meaning.
@@ -141,8 +155,8 @@ export const AccessSection = memo<AccessSectionProps>(
       value,
     }));
     const deviceValues: DevicePolicy[] = canGrantChannels
-      ? ['owner', 'allowlist', 'channel']
-      : ['owner', 'allowlist'];
+      ? ['owner', 'allowlist', 'channel', 'everyone']
+      : ['owner', 'allowlist', 'everyone'];
     const deviceOptions: ChoiceOption<DevicePolicy>[] = deviceValues.map((value) => {
       // `channel.access.device.channel.*` already names the "where" block.
       const key = value === 'channel' ? 'channelMembers' : value;
@@ -224,7 +238,9 @@ export const AccessSection = memo<AccessSectionProps>(
               label={t('channel.access.device.label')}
               layout="vertical"
               desc={
-                ownerMissing ? (
+                // Under "everyone" every identifiable sender gets the devices,
+                // so a missing owner ID locks nobody out.
+                ownerMissing && !openToAll ? (
                   <Text fontSize={12} type={'warning'}>
                     {t(
                       channelGrant
@@ -246,6 +262,11 @@ export const AccessSection = memo<AccessSectionProps>(
                 {channelGrant && (
                   <Text fontSize={12} type={'warning'}>
                     {t('channel.access.device.channelMembersRisk')}
+                  </Text>
+                )}
+                {openToAll && (
+                  <Text fontSize={12} type={'warning'}>
+                    {t('channel.access.device.everyoneRisk')}
                   </Text>
                 )}
               </Flexbox>

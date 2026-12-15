@@ -28,6 +28,12 @@ export type DeviceAccessReason =
    */
   | 'bot-channel-granted'
   /**
+   * Bot caller whose owner opened the devices to every identifiable sender
+   * (`settings.devicePolicy = 'everyone'`), carried as
+   * `botContext.isDeviceOpenToAll`.
+   */
+  | 'bot-open-to-all'
+  /**
    * Bot caller in a channel outside the owner's device channel list
    * (`settings.deviceChannelPolicy = 'allowlist'`), carried as
    * `botContext.isDeviceChannelRestricted` — DENY device tools, owner included.
@@ -148,6 +154,10 @@ export const resolveDeviceAccessPolicy = (
 
   if (botContext.isDeviceChannelGranted) {
     return { canUseDevice: true, reason: 'bot-channel-granted' };
+  }
+
+  if (botContext.isDeviceOpenToAll) {
+    return { canUseDevice: true, reason: 'bot-open-to-all' };
   }
 
   if (!botContext.senderExternalUserId) {

@@ -4,6 +4,7 @@ import {
   extractDeviceAllowlist,
   extractDeviceChannelAllowlist,
   extractDeviceChannelGrantlist,
+  grantsDeviceToEveryone,
   isDeviceChannelGranted,
   isDeviceChannelRestricted,
 } from './deviceAccess';
@@ -28,6 +29,32 @@ describe('extractDeviceAllowlist', () => {
     expect(extractDeviceAllowlist(undefined)).toEqual([]);
     expect(extractDeviceAllowlist({ deviceAllowFrom: [{ id: 'u1' }] })).toEqual([]);
     expect(extractDeviceAllowlist({ deviceAllowFrom: 'u1', devicePolicy: 'everyone' })).toEqual([]);
+  });
+});
+
+describe('grantsDeviceToEveryone', () => {
+  it('opens the devices only under the everyone policy', () => {
+    expect(grantsDeviceToEveryone({ devicePolicy: 'everyone' })).toBe(true);
+  });
+
+  it('fails closed for any other, missing or malformed policy', () => {
+    for (const devicePolicy of ['owner', 'allowlist', 'channel', 'Everyone', true, undefined]) {
+      expect(grantsDeviceToEveryone({ devicePolicy })).toBe(false);
+    }
+    expect(grantsDeviceToEveryone(undefined)).toBe(false);
+    expect(grantsDeviceToEveryone(null)).toBe(false);
+  });
+
+  it('leaves the people list and the channel grant empty, and the channel limit in force', () => {
+    const settings = {
+      deviceAllowFrom: [{ id: 'u1' }],
+      deviceChannelAllowFrom: [{ id: 'c1' }],
+      deviceChannelPolicy: 'allowlist',
+      devicePolicy: 'everyone',
+    };
+    expect(extractDeviceAllowlist(settings)).toEqual([]);
+    expect(extractDeviceChannelGrantlist(settings)).toBeUndefined();
+    expect(extractDeviceChannelAllowlist(settings)).toEqual(['c1']);
   });
 });
 

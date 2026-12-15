@@ -38,6 +38,7 @@ import {
   extractDeviceAllowlist,
   extractDeviceChannelAllowlist,
   extractDeviceChannelGrantlist,
+  grantsDeviceToEveryone,
   isDeviceChannelGranted,
   isDeviceChannelRestricted,
 } from '../platforms/deviceAccess';
@@ -175,6 +176,8 @@ export function registerHandlers(
       : undefined;
   /** Who besides the owner may use the owner's devices; read once per bot. */
   const deviceAllowlist = extractDeviceAllowlist(info.settings);
+  /** Whether every sender may use the owner's devices (`devicePolicy: 'everyone'`). */
+  const deviceOpenToAll = grantsDeviceToEveryone(info.settings);
   /** Channels the owner limited device use to; `undefined` when unrestricted. */
   const deviceChannelAllowlist = extractDeviceChannelAllowlist(info.settings);
   /**
@@ -595,6 +598,7 @@ export function registerHandlers(
           deviceAllowlist,
           deviceChannelGranted: isDeviceChannelGrantedFor(thread),
           deviceChannelRestricted: isDeviceChannelRestrictedFor(thread),
+          deviceOpenToAll,
           operatorUserId,
           platform,
           platformThreadId: thread.id,
@@ -870,6 +874,7 @@ export function registerHandlers(
           deviceAllowlist,
           deviceChannelGranted: isDeviceChannelGrantedFor(thread),
           deviceChannelRestricted: isDeviceChannelRestrictedFor(thread),
+          deviceOpenToAll,
           operatorUserId,
           platform,
           platformThreadId: thread.id,
@@ -929,6 +934,7 @@ export function registerHandlers(
 
   registerCatchAllHandler(bot, {
     deviceAllowlist,
+    deviceOpenToAll,
     isDeviceChannelGrantedFor,
     isDeviceChannelRestrictedFor,
     agentId,

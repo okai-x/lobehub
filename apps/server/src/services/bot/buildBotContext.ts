@@ -20,6 +20,11 @@ export interface BuildBotContextParams {
    */
   deviceChannelRestricted?: boolean;
   /**
+   * Whether the owner opened their devices to every sender
+   * (`grantsDeviceToEveryone(settings)`). Omitted: not open to all.
+   */
+  deviceOpenToAll?: boolean;
+  /**
    * Configured owner ID for this bot install (e.g. `agent_bot_providers.settings.userId`
    * or messenger link's `platformUserId`). Owner identity is decided by
    * exact equality with `authorUserId` — never inferred, never defaulted.
@@ -51,11 +56,13 @@ export const buildBotContext = (params: BuildBotContextParams): ChatTopicBotCont
     !isOwner && !!senderExternalUserId && !!params.deviceAllowlist?.includes(senderExternalUserId);
   const isDeviceChannelGranted =
     !isOwner && !!senderExternalUserId && params.deviceChannelGranted === true;
+  const isDeviceOpenToAll = !isOwner && !!senderExternalUserId && params.deviceOpenToAll === true;
   return {
     applicationId: params.applicationId,
     isOwner,
     ...(isDeviceChannelGranted && { isDeviceChannelGranted }),
     ...(params.deviceChannelRestricted && { isDeviceChannelRestricted: true }),
+    ...(isDeviceOpenToAll && { isDeviceOpenToAll }),
     ...(isDeviceTrusted && { isDeviceTrusted }),
     platform: params.platform,
     platformThreadId: params.platformThreadId,

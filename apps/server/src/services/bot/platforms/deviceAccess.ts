@@ -8,17 +8,19 @@ import type { FieldSchema } from './types';
  * - `allowlist`: the owner, plus the user IDs in `deviceAllowFrom`.
  * - `channel`: the owner anywhere, plus everyone in the channels listed in
  *   `deviceChannelAllowFrom`. Only platforms with group chat offer it.
+ * - `everyone`: every identifiable sender who may talk to the bot. Still
+ *   narrowed by `deviceChannelPolicy: 'allowlist'` when the owner set one.
  *
  * Kept apart from `allowFrom`: being allowed to talk to the bot is not being
  * trusted with the owner's machine, so neither list implies the other.
  */
-export type DevicePolicy = 'allowlist' | 'channel' | 'owner';
+export type DevicePolicy = 'allowlist' | 'channel' | 'everyone' | 'owner';
 
 export const devicePolicyField: FieldSchema = {
   key: 'devicePolicy',
   default: 'owner',
   description: 'channel.devicePolicyHint',
-  enum: ['owner', 'allowlist', 'channel'],
+  enum: ['owner', 'allowlist', 'channel', 'everyone'],
   label: 'channel.devicePolicy',
   type: 'string',
 };
@@ -121,6 +123,15 @@ export const extractDeviceAllowlist = (
   if (settings?.devicePolicy !== 'allowlist') return [];
   return parseIdList(settings.deviceAllowFrom);
 };
+
+/**
+ * Whether every sender who may talk to the bot may also use the owner's devices
+ * (`devicePolicy: 'everyone'`). Anything else, including a missing or malformed
+ * setting, is `false`, so the default stays "owner only".
+ */
+export const grantsDeviceToEveryone = (
+  settings: Record<string, unknown> | null | undefined,
+): boolean => settings?.devicePolicy === 'everyone';
 
 /**
  * The channel IDs the owner's devices are limited to, or `undefined` when no
