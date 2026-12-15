@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  getAgentGroupList: vi.fn(),
   getSkillCategories: vi.fn(),
   getSkillComments: vi.fn(),
   getSkillDetail: vi.fn(),
@@ -11,6 +12,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/libs/trpc/client', () => ({
   lambdaClient: {
     market: {
+      agentGroup: {
+        getAgentGroupList: { query: mocks.getAgentGroupList },
+      },
       skill: {
         getSkillCategories: { query: mocks.getSkillCategories },
         getSkillComments: { query: mocks.getSkillComments },
@@ -91,5 +95,26 @@ describe('DiscoverService skill methods inject Market M2M token', () => {
       'inject',
       'getSkillRatingDistribution',
     ]);
+  });
+});
+
+describe('DiscoverService group agent list injects Market M2M token', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('calls safeInjectMPToken before lambdaClient.market.agentGroup.getAgentGroupList', async () => {
+    const callOrder: string[] = [];
+    vi.spyOn(discoverService, 'safeInjectMPToken').mockImplementation(async () => {
+      callOrder.push('inject');
+    });
+    mocks.getAgentGroupList.mockImplementation(async () => {
+      callOrder.push('getAgentGroupList');
+      return { currentPage: 1, items: [], pageSize: 20, totalCount: 0, totalPages: 0 };
+    });
+
+    await discoverService.getGroupAgentList({ page: 1 });
+
+    expect(callOrder).toEqual(['inject', 'getAgentGroupList']);
   });
 });

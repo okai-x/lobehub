@@ -2,6 +2,7 @@ import i18next from 'i18next';
 
 import { lambdaClient } from '@/libs/trpc/client';
 import { normalizeLocale } from '@/locales/resources';
+import { discoverService } from '@/services/discover';
 import {
   type AgentTemplate,
   MARKETPLACE_CATEGORY_VALUES,
@@ -39,6 +40,10 @@ const resolveMarketplaceLocale = () =>
 export const fetchOnboardingAgentTemplates = async (options?: {
   signal?: AbortSignal;
 }): Promise<AgentTemplate[]> => {
+  // Self-hosted without a Market trusted client: the catalog needs the M2M mp_token cookie,
+  // which a fresh session (or one whose cookie was evicted) does not have yet.
+  await discoverService.safeInjectMPToken();
+
   const data = await lambdaClient.market.agent.getOnboardingFull.query(
     { locale: resolveMarketplaceLocale() },
     { signal: options?.signal },

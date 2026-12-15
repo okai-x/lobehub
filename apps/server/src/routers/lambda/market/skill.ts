@@ -1,5 +1,3 @@
-import { MarketAPIError } from '@lobehub/market-sdk';
-import { serialize } from 'cookie';
 import debug from 'debug';
 import { z } from 'zod';
 
@@ -8,82 +6,26 @@ import { marketUserInfo, serverDatabase } from '@/libs/trpc/lambda/middleware';
 import { MarketService } from '@/server/services/market';
 import { SkillSorts } from '@/types/discover';
 
+import { type MarketRequestContext, withMarketAccessTokenFallback } from './marketAccessToken';
 import { mapMarketError } from './marketError';
 
 const log = debug('lambda-router:market:skill');
 
-interface PublicMarketFallbackContext {
-  cookieMarketAccessToken?: string;
-  marketAccessToken?: string;
-  marketAccessTokenSource?: 'cookie' | 'db';
+interface PublicMarketContext extends MarketRequestContext {
   marketService: MarketService;
-  marketUserInfo?: NonNullable<ConstructorParameters<typeof MarketService>[0]>['userInfo'];
-  resHeaders?: Headers;
 }
 
-const isMarketUnauthorized = (error: unknown): boolean =>
-  error instanceof MarketAPIError && error.status === 401;
-
-export const clearExpiredMarketCookies = (resHeaders?: Headers): void => {
-  resHeaders?.append('Set-Cookie', serialize('mp_token_status', '', { maxAge: -1, path: '/' }));
-  resHeaders?.append(
-    'Set-Cookie',
-    serialize('mp_token', '', { httpOnly: true, maxAge: -1, path: '/' }),
-  );
-};
-
-const withPublicMarketFallback = async <T>(
-  ctx: PublicMarketFallbackContext,
+const withPublicMarketFallback = <T>(
+  ctx: PublicMarketContext,
   operation: (marketService: MarketService) => Promise<T>,
-): Promise<T> => {
-  try {
-    return await operation(ctx.marketService);
-  } catch (error) {
-    if (!isMarketUnauthorized(error) || !ctx.marketAccessToken) {
-      throw error;
-    }
-
-    if (ctx.marketAccessTokenSource === 'db') {
-      if (ctx.cookieMarketAccessToken && ctx.cookieMarketAccessToken !== ctx.marketAccessToken) {
-        log(
-          'Upstream Market rejected database OAuth token (401); retrying with browser mp_token cookie',
-        );
-        try {
-          return await operation(
-            new MarketService({
-              accessToken: ctx.cookieMarketAccessToken,
-              userInfo: ctx.marketUserInfo,
-            }),
-          );
-        } catch (cookieError) {
-          if (!isMarketUnauthorized(cookieError)) {
-            throw cookieError;
-          }
-
-          log(
-            'Browser mp_token cookie also rejected (401); clearing cookies and retrying anonymously',
-          );
-          clearExpiredMarketCookies(ctx.resHeaders);
-          return operation(new MarketService({ userInfo: ctx.marketUserInfo }));
-        }
-      }
-
-      log('Upstream Market rejected database OAuth token (401); retrying anonymously');
-      return operation(new MarketService({ userInfo: ctx.marketUserInfo }));
-    }
-
-    if (ctx.marketAccessTokenSource === 'cookie') {
-      log(
-        'Upstream Market rejected stale mp_token cookie (401); clearing cookies and retrying anonymously',
-      );
-      clearExpiredMarketCookies(ctx.resHeaders);
-    } else {
-      log('Upstream Market rejected access token (401); retrying anonymously');
-    }
-
-    return operation(new MarketService({ userInfo: ctx.marketUserInfo }));
-  }
-};
+): Promise<T> =>
+  withMarketAccessTokenFallback(ctx, (accessToken) =>
+    operation(
+      accessToken === ctx.marketAccessToken
+        ? ctx.marketService
+        : new MarketService({ accessToken, userInfo: ctx.marketUserInfo }),
+    ),
+  );
 
 // Public procedure with optional user info for trusted client token
 const marketProcedure = publicProcedure
